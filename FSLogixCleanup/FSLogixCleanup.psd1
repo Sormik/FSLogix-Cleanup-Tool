@@ -1,6 +1,6 @@
 @{
     RootModule        = 'FSLogixCleanup.psm1'
-    ModuleVersion     = '1.1.0'
+    ModuleVersion     = '1.2.0'
     GUID              = '8f3c1a52-7d64-4b0e-9c21-2a6f5e8d4b17'
     Author            = 'Sormik'
     CompanyName       = 'Sormik'
@@ -19,6 +19,7 @@
         'Invoke-FslCleanup'
         'Show-FslCleanupGui'
         'Get-FslContainer'
+    'Get-FslCleanupTotal'
         'Import-FslRedirection'
         'Import-FslCleanupRule'
         'Mount-FslContainer'
@@ -38,6 +39,19 @@
             LicenseUri   = 'https://github.com/Sormik/FSLogix-Cleanup-Tool/blob/main/LICENSE'
             ProjectUri   = 'https://github.com/Sormik/FSLogix-Cleanup-Tool'
             ReleaseNotes = @'
+1.2.0
+- Runs now report the totals across all containers in GB: console, log file and
+  the GUI status strip. New Get-FslCleanupTotal aggregates the per-container
+  results, reporting both data deleted inside the containers and space actually
+  reclaimed on storage.
+- Container list in the GUI is sortable by every column (size and date sort on
+  their real values, not the formatted text) and opens with the largest first.
+- Office containers can be hidden with a switch; read-write differencing disks
+  (RW.vhdx, RW_*.vhdx, *_RW.vhdx) are now recognised as ContainerType 'RW' and
+  hidden by default.
+- Invoke-FslCleanup skips RW differencing disks unless -IncludeDifferencingDisk
+  is given: they are child disks and compacting them offline is unsupported.
+
 1.1.0
 - Added Show-FslCleanupGui: Windows Forms interface to browse for the container
   location and the Redirections.xml, pick containers from a scanned list and

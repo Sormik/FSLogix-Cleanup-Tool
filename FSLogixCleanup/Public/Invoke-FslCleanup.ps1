@@ -50,7 +50,12 @@ function Invoke-FslCleanup {
         reported - real user data lives there.
 
     .PARAMETER ContainerType
-        Profile, ODFC or All (default).
+        Profile, ODFC, RW or All (default).
+
+    .PARAMETER IncludeDifferencingDisk
+        Also process read-write differencing disks (RW.vhdx, *_RW.vhdx). They
+        are skipped by default: they are child disks of a parent VHD/VHDX, and
+        compacting them offline is unsupported and risks the profile.
 
     .PARAMETER MinimumFileAgeDays
         Only delete files untouched for at least N days.
@@ -145,8 +150,11 @@ function Invoke-FslCleanup {
         [switch] $IncludeCommonFolders,
 
         [Parameter()]
-        [ValidateSet('Profile', 'ODFC', 'All')]
+        [ValidateSet('Profile', 'ODFC', 'RW', 'All')]
         [string] $ContainerType = 'All',
+
+        [Parameter()]
+        [switch] $IncludeDifferencingDisk,
 
         [Parameter()]
         [ValidateRange(0, 3650)]
@@ -245,6 +253,20 @@ function Invoke-FslCleanup {
 
     process {
         $containers = @(Get-FslContainer -Path $Path -ContainerType $ContainerType -MinimumSizeMB $MinimumSizeMB)
+
+        # Read-write differencing disks are child disks of a parent VHD/VHDX.
+        # Compacting them offline is not supported and risks the profile, so
+        # they are skipped unless the caller explicitly opts in.
+        if (-not $IncludeDifferencingDisk) {
+            $differencing = @($containers | Where-Object { $_.ContainerType -eq 'RW' })
+            if ($differencing.Count -gt 0) {
+                Write-FslLog -Level Warning -Message (
+                    'Skipping {0} read-write differencing disk(s): {1}. These are child disks and must not be compacted offline. Use -IncludeDifferencingDisk to override.' -f
+                        $differencing.Count, (($differencing | ForEach-Object Name) -join ', '))
+
+                $containers = @($containers | Where-Object { $_.ContainerType -ne 'RW' })
+            }
+        }
 
         if ($containers.Count -eq 0) {
             Write-FslLog -Message 'No processable containers found.' -Level Warning
@@ -429,6 +451,14 @@ function Write-FslSummary {
     <#
     .SYNOPSIS
         Writes the overall run summary to the log.
+
+    .DESCRIPTION
+        Reports the totals across every container in GB, because that is the
+        figure the operator is after when a run covers dozens of profiles.
+
+        Two numbers are shown deliberately: how much was deleted inside the
+        containers, and how much the container files actually shrank. The
+        latter is what the storage got back.
     #>
     [CmdletBinding()]
     param(
@@ -439,26 +469,27 @@ function Write-FslSummary {
         [switch] $ReportOnly
     )
 
-    $totalBefore  = ($Summary | Measure-Object -Property SizeBeforeBytes -Sum).Sum
-    $totalAfter   = ($Summary | Measure-Object -Property SizeAfterBytes -Sum).Sum
-    $totalDeleted = ($Summary | Measure-Object -Property BytesDeleted -Sum).Sum
-    $totalFiles   = ($Summary | Measure-Object -Property FilesDeleted -Sum).Sum
-    $failed       = @($Summary | Where-Object { $_.Status -in 'Failed', 'CompletedWithErrors' }).Count
-
-    $savedPercent = if ($totalBefore -gt 0) { [Math]::Round((($totalBefore - $totalAfter) / $totalBefore) * 100, 2) } else { 0 }
+    $total = Get-FslCleanupTotal -Summary $Summary
 
     $lines = @(
         ''
-        '-' * 78
-        $(if ($ReportOnly) { 'SUMMARY (analysis mode - nothing was modified)' } else { 'SUMMARY' })
-        '-' * 78
-        'Containers processed : {0}' -f $Summary.Count
-        'With errors          : {0}' -f $failed
-        'Data deleted         : {0} across {1} files' -f (Format-FslByteSize $totalDeleted), $totalFiles
-        'Container size before: {0}' -f (Format-FslByteSize $totalBefore)
-        'Container size after : {0}' -f (Format-FslByteSize $totalAfter)
-        'Reclaimed on storage : {0} ({1} %)' -f (Format-FslByteSize ($totalBefore - $totalAfter)), $savedPercent
-        '-' * 78
+        '=' * 78
+        $(if ($ReportOnly) { 'TOTAL (analysis mode - nothing was modified)' } else { 'TOTAL' })
+        '=' * 78
+        'Containers processed  : {0}' -f $total.ContainerCount
+        'With errors           : {0}' -f $total.ErrorCount
+        'Files deleted         : {0:N0}' -f $total.FilesDeleted
+        ''
+        $(if ($ReportOnly) {
+            'Reclaimable (potential): {0:N2} GB   ({1})' -f $total.DeletedGB, $total.DeletedFriendly
+        } else {
+            'Data deleted          : {0:N2} GB   ({1})' -f $total.DeletedGB, $total.DeletedFriendly
+        })
+        'Container size before : {0:N2} GB   ({1})' -f $total.SizeBeforeGB, $total.SizeBeforeFriendly
+        'Container size after  : {0:N2} GB   ({1})' -f $total.SizeAfterGB, $total.SizeAfterFriendly
+        'RECLAIMED ON STORAGE  : {0:N2} GB   ({1}, {2} %)' -f $total.ReclaimedGB, $total.ReclaimedFriendly, $total.ReclaimedPercent
+        'Average per container : {0:N2} GB' -f $total.AverageReclaimedGB
+        '=' * 78
     )
 
     foreach ($line in $lines) { Write-FslLog -Message $line -Level Info }

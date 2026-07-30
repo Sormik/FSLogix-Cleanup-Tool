@@ -9,8 +9,10 @@ function Show-FslCleanupGui {
           - browse to the container share or a single VHD/VHDX
           - browse to the Redirections.xml
           - scan, then tick the containers to process
+          - sort the list by any column (size sorts numerically) and hide
+            Office (ODFC) containers with a single switch
           - set the options (analysis mode, extra rules, compaction passes ...)
-          - watch the live log while the run progresses
+          - watch the live log and the running GB total while it works
 
         The actual work happens in a background runspace, so the window stays
         responsive and the run can be cancelled between containers. Containers
@@ -23,11 +25,19 @@ function Show-FslCleanupGui {
     .PARAMETER RedirectionsXml
         Pre-fills the Redirections.xml path.
 
+    .PARAMETER HideOdfc
+        Start with Office (ODFC) containers hidden.
+
+    .PARAMETER ShowDifferencingDisk
+        Start with read-write differencing disks (RW.vhdx, *_RW.vhdx) visible.
+        They are hidden by default because they are child disks of a parent
+        VHD/VHDX and must not be compacted offline.
+
     .EXAMPLE
         Show-FslCleanupGui
 
     .EXAMPLE
-        Show-FslCleanupGui -Path \\fs01\fslogix$ -RedirectionsXml \\fs01\fslogix$\Redirections.xml
+        Show-FslCleanupGui -Path \\fs01\fslogix$ -RedirectionsXml \\fs01\fslogix$\Redirections.xml -HideOdfc
 
     .NOTES
         Requires Windows with Windows Forms available (Windows PowerShell 5.1
@@ -40,45 +50,129 @@ function Show-FslCleanupGui {
         [string] $Path,
 
         [Parameter(Position = 1)]
-        [string] $RedirectionsXml
+        [string] $RedirectionsXml,
+
+        [Parameter()]
+        [switch] $HideOdfc,
+
+        [Parameter()]
+        [switch] $ShowDifferencingDisk
     )
 
-    # --- Load Windows Forms ---------------------------------------------
+    # --- Environment check ------------------------------------------------
+    # This function deliberately contains no WinForms or System.Drawing type
+    # literals. PowerShell compiles a whole function body on first invocation
+    # and resolves the type literals in it while doing so - a reference to
+    # [System.Drawing.Color] alone triggers the GDI+ static initializer, which
+    # fails where the Windows Desktop runtime is missing. That failure would
+    # happen before any try/catch in this body could run, leaving the caller
+    # with an opaque "type initializer threw an exception".
+    #
+    # The UI therefore lives in New-FslCleanupWindow, which is only compiled
+    # once the checks below have passed.
+
+    if ($PSVersionTable.PSVersion.Major -ge 6 -and -not $global:IsWindows) {
+        throw 'The graphical interface requires Windows. Use Invoke-FslCleanup on the command line instead.'
+    }
+
     try {
         Add-Type -AssemblyName System.Windows.Forms -ErrorAction Stop
         Add-Type -AssemblyName System.Drawing -ErrorAction Stop
+
+        # Add-Type can succeed while the first actual use still fails. Probing
+        # through a script block keeps the type resolution inside this try,
+        # because a script block body is compiled when it is invoked.
+        $null = & { [System.Windows.Forms.Application]::EnableVisualStyles() }
+        $null = & { [System.Drawing.Color]::White }
     } catch {
         throw "The graphical interface requires Windows Forms, which is unavailable here ($($_.Exception.Message)). Use Invoke-FslCleanup on the command line instead."
     }
 
-    [System.Windows.Forms.Application]::EnableVisualStyles()
+    New-FslCleanupWindow -Path $Path -RedirectionsXml $RedirectionsXml `
+                         -HideOdfc:$HideOdfc -ShowDifferencingDisk:$ShowDifferencingDisk
+}
+
+function New-FslCleanupWindow {
+    <#
+    .SYNOPSIS
+        Builds and shows the Windows Forms window. Internal to the module.
+
+    .DESCRIPTION
+        Separated from Show-FslCleanupGui on purpose: everything that
+        references WinForms or System.Drawing types lives here, so it is only
+        compiled after Show-FslCleanupGui has confirmed those assemblies
+        actually work. See the comment in Show-FslCleanupGui for why that
+        matters.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter()]
+        [string] $Path,
+
+        [Parameter()]
+        [string] $RedirectionsXml,
+
+        [Parameter()]
+        [switch] $HideOdfc,
+
+        [Parameter()]
+        [switch] $ShowDifferencingDisk
+    )
 
     $modulePath = Join-Path -Path $script:FslModuleRoot -ChildPath 'FSLogixCleanup.psd1'
     $isElevated = Test-FslElevation
 
     # Shared state between the UI thread and the worker runspace.
     $state = [hashtable]::Synchronized(@{
-        Cancel    = $false
-        Queue     = [System.Collections.Queue]::Synchronized([System.Collections.Queue]::new())
-        Results   = [System.Collections.ArrayList]::Synchronized([System.Collections.ArrayList]::new())
-        Done      = 0
-        Total     = 0
-        Current   = ''
-        Finished  = $false
+        Cancel   = $false
+        Queue    = [System.Collections.Queue]::Synchronized([System.Collections.Queue]::new())
+        Results  = [System.Collections.ArrayList]::Synchronized([System.Collections.ArrayList]::new())
+        Done     = 0
+        Total    = 0
+        Current  = ''
+        Finished = $false
     })
 
-    $script:FslGuiShell = $null
-    $script:FslGuiHandle = $null
-    $script:FslGuiRunspace = $null
+    $script:FslGuiShell     = $null
+    $script:FslGuiHandle    = $null
+    $script:FslGuiRunspace  = $null
+
+    # All scanned containers plus a path -> container lookup, so list handlers
+    # never have to parse display strings back into data.
     $script:FslGuiContainers = @()
+    $script:FslGuiByPath     = @{}
+
+    # Checked paths survive re-sorting and re-filtering of the list.
+    $script:FslGuiChecked = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+
+    # Sort state. Size descending by default - the big containers are the ones
+    # worth cleaning, so they belong at the top.
+    $script:FslGuiSortColumn     = 3
+    $script:FslGuiSortDescending = $true
+
+    # Guards the check handlers while the list is being rebuilt.
+    $script:FslGuiSuppressEvents = $false
+
+    # Column index -> property to sort by. Size and date sort on the real
+    # values, not on the formatted text ('9 GB' would otherwise sort after
+    # '10 GB').
+    $sortProperties = @{
+        0 = 'Name'
+        1 = 'UserName'
+        2 = 'ContainerType'
+        3 = 'SizeBytes'
+        4 = 'LastWriteTime'
+        5 = 'IsLocked'
+    }
+    $baseColumnTitles = @('Container', 'User', 'Type', 'Size', 'Last write', 'State')
 
     # =====================================================================
     #  Form and controls
     # =====================================================================
     $form = New-Object System.Windows.Forms.Form
     $form.Text = 'FSLogix Cleanup Tool'
-    $form.Size = New-Object System.Drawing.Size(1080, 800)
-    $form.MinimumSize = New-Object System.Drawing.Size(940, 700)
+    $form.Size = New-Object System.Drawing.Size(1080, 830)
+    $form.MinimumSize = New-Object System.Drawing.Size(960, 740)
     $form.StartPosition = 'CenterScreen'
     $form.Font = New-Object System.Drawing.Font('Segoe UI', 9)
 
@@ -161,39 +255,57 @@ function Show-FslCleanupGui {
     $listView.FullRowSelect = $true
     $listView.GridLines = $true
     $listView.HideSelection = $false
-    $null = $listView.Columns.Add('Container', 230)
-    $null = $listView.Columns.Add('User', 120)
-    $null = $listView.Columns.Add('Type', 70)
-    $null = $listView.Columns.Add('Size', 90)
-    $null = $listView.Columns.Add('Last write', 130)
-    $null = $listView.Columns.Add('State', 70)
+    $null = $listView.Columns.Add($baseColumnTitles[0], 230)
+    $null = $listView.Columns.Add($baseColumnTitles[1], 115)
+    $null = $listView.Columns.Add($baseColumnTitles[2], 65)
+    $null = $listView.Columns.Add($baseColumnTitles[3], 90)
+    $null = $listView.Columns.Add($baseColumnTitles[4], 125)
+    $null = $listView.Columns.Add($baseColumnTitles[5], 65)
     $listGroup.Controls.Add($listView)
 
     $buttonSelectAll = New-Object System.Windows.Forms.Button
     $buttonSelectAll.Text = 'Select all'
     $buttonSelectAll.Location = New-Object System.Drawing.Point(12, 266)
-    $buttonSelectAll.Size = New-Object System.Drawing.Size(90, 25)
+    $buttonSelectAll.Size = New-Object System.Drawing.Size(85, 25)
     $buttonSelectAll.Anchor = 'Bottom, Left'
     $listGroup.Controls.Add($buttonSelectAll)
 
     $buttonSelectNone = New-Object System.Windows.Forms.Button
     $buttonSelectNone.Text = 'Select none'
-    $buttonSelectNone.Location = New-Object System.Drawing.Point(108, 266)
-    $buttonSelectNone.Size = New-Object System.Drawing.Size(90, 25)
+    $buttonSelectNone.Location = New-Object System.Drawing.Point(103, 266)
+    $buttonSelectNone.Size = New-Object System.Drawing.Size(85, 25)
     $buttonSelectNone.Anchor = 'Bottom, Left'
     $listGroup.Controls.Add($buttonSelectNone)
 
     $buttonInvert = New-Object System.Windows.Forms.Button
     $buttonInvert.Text = 'Invert'
-    $buttonInvert.Location = New-Object System.Drawing.Point(204, 266)
-    $buttonInvert.Size = New-Object System.Drawing.Size(90, 25)
+    $buttonInvert.Location = New-Object System.Drawing.Point(194, 266)
+    $buttonInvert.Size = New-Object System.Drawing.Size(66, 25)
     $buttonInvert.Anchor = 'Bottom, Left'
     $listGroup.Controls.Add($buttonInvert)
 
+    $checkHideOdfc = New-Object System.Windows.Forms.CheckBox
+    $checkHideOdfc.Text = 'Hide ODFC'
+    $checkHideOdfc.Location = New-Object System.Drawing.Point(268, 269)
+    $checkHideOdfc.Size = New-Object System.Drawing.Size(92, 22)
+    $checkHideOdfc.Anchor = 'Bottom, Left'
+    $checkHideOdfc.Checked = [bool]$HideOdfc
+    $listGroup.Controls.Add($checkHideOdfc)
+
+    # Differencing disks are hidden by default: they are child disks, not the
+    # profile store, and must not be compacted offline.
+    $checkHideRw = New-Object System.Windows.Forms.CheckBox
+    $checkHideRw.Text = 'Hide RW'
+    $checkHideRw.Location = New-Object System.Drawing.Point(364, 269)
+    $checkHideRw.Size = New-Object System.Drawing.Size(78, 22)
+    $checkHideRw.Anchor = 'Bottom, Left'
+    $checkHideRw.Checked = -not $ShowDifferencingDisk
+    $listGroup.Controls.Add($checkHideRw)
+
     $labelSelection = New-Object System.Windows.Forms.Label
     $labelSelection.Text = 'No containers scanned yet.'
-    $labelSelection.Location = New-Object System.Drawing.Point(304, 271)
-    $labelSelection.Size = New-Object System.Drawing.Size(420, 20)
+    $labelSelection.Location = New-Object System.Drawing.Point(446, 271)
+    $labelSelection.Size = New-Object System.Drawing.Size(280, 20)
     $labelSelection.Anchor = 'Bottom, Left, Right'
     $listGroup.Controls.Add($labelSelection)
 
@@ -295,13 +407,13 @@ function Show-FslCleanupGui {
     $logGroup = New-Object System.Windows.Forms.GroupBox
     $logGroup.Text = ' Log '
     $logGroup.Location = New-Object System.Drawing.Point(12, 434)
-    $logGroup.Size = New-Object System.Drawing.Size(1040, 260)
+    $logGroup.Size = New-Object System.Drawing.Size(1040, 246)
     $logGroup.Anchor = 'Bottom, Left, Right'
     $form.Controls.Add($logGroup)
 
     $textLog = New-Object System.Windows.Forms.TextBox
     $textLog.Location = New-Object System.Drawing.Point(12, 22)
-    $textLog.Size = New-Object System.Drawing.Size(1016, 228)
+    $textLog.Size = New-Object System.Drawing.Size(1016, 214)
     $textLog.Anchor = 'Top, Bottom, Left, Right'
     $textLog.Multiline = $true
     $textLog.ReadOnly = $true
@@ -313,28 +425,28 @@ function Show-FslCleanupGui {
 
     # --- Status bar and action buttons ------------------------------------
     $progressBar = New-Object System.Windows.Forms.ProgressBar
-    $progressBar.Location = New-Object System.Drawing.Point(12, 704)
+    $progressBar.Location = New-Object System.Drawing.Point(12, 690)
     $progressBar.Size = New-Object System.Drawing.Size(500, 22)
     $progressBar.Anchor = 'Bottom, Left'
     $form.Controls.Add($progressBar)
 
     $labelStatus = New-Object System.Windows.Forms.Label
     $labelStatus.Text = 'Ready.'
-    $labelStatus.Location = New-Object System.Drawing.Point(520, 707)
-    $labelStatus.Size = New-Object System.Drawing.Size(300, 20)
+    $labelStatus.Location = New-Object System.Drawing.Point(520, 693)
+    $labelStatus.Size = New-Object System.Drawing.Size(260, 20)
     $labelStatus.Anchor = 'Bottom, Left'
     $form.Controls.Add($labelStatus)
 
     $buttonStart = New-Object System.Windows.Forms.Button
     $buttonStart.Text = 'Start'
-    $buttonStart.Location = New-Object System.Drawing.Point(796, 700)
+    $buttonStart.Location = New-Object System.Drawing.Point(796, 686)
     $buttonStart.Size = New-Object System.Drawing.Size(80, 30)
     $buttonStart.Anchor = 'Bottom, Right'
     $form.Controls.Add($buttonStart)
 
     $buttonCancel = New-Object System.Windows.Forms.Button
     $buttonCancel.Text = 'Cancel'
-    $buttonCancel.Location = New-Object System.Drawing.Point(882, 700)
+    $buttonCancel.Location = New-Object System.Drawing.Point(882, 686)
     $buttonCancel.Size = New-Object System.Drawing.Size(80, 30)
     $buttonCancel.Anchor = 'Bottom, Right'
     $buttonCancel.Enabled = $false
@@ -342,10 +454,22 @@ function Show-FslCleanupGui {
 
     $buttonClose = New-Object System.Windows.Forms.Button
     $buttonClose.Text = 'Close'
-    $buttonClose.Location = New-Object System.Drawing.Point(968, 700)
+    $buttonClose.Location = New-Object System.Drawing.Point(968, 686)
     $buttonClose.Size = New-Object System.Drawing.Size(80, 30)
     $buttonClose.Anchor = 'Bottom, Right'
     $form.Controls.Add($buttonClose)
+
+    # Running totals - the number the operator actually cares about, kept out
+    # of the log so it stays visible without scrolling.
+    $labelTotals = New-Object System.Windows.Forms.Label
+    $labelTotals.Location = New-Object System.Drawing.Point(12, 724)
+    $labelTotals.Size = New-Object System.Drawing.Size(1036, 26)
+    $labelTotals.Anchor = 'Bottom, Left, Right'
+    $labelTotals.TextAlign = 'MiddleLeft'
+    $labelTotals.BorderStyle = 'FixedSingle'
+    $labelTotals.Font = New-Object System.Drawing.Font('Segoe UI', 10, [System.Drawing.FontStyle]::Bold)
+    $labelTotals.Text = '  Total: 0.00 GB deleted   |   0.00 GB reclaimed on disk   |   0 containers'
+    $form.Controls.Add($labelTotals)
 
     # =====================================================================
     #  Helpers
@@ -356,10 +480,90 @@ function Show-FslCleanupGui {
         $textLog.AppendText($Text + [Environment]::NewLine)
     }
 
+    $formatTotals = {
+        param($Total, [string] $Prefix = 'Total')
+
+        '  {0}: {1:N2} GB deleted   |   {2:N2} GB reclaimed on disk   |   {3} container(s){4}' -f
+            $Prefix,
+            $Total.DeletedGB,
+            $Total.ReclaimedGB,
+            $Total.ContainerCount,
+            $(if ($Total.ErrorCount -gt 0) { "   |   $($Total.ErrorCount) with errors" } else { '' })
+    }
+
+    $updateTotals = {
+        param([string] $Prefix = 'Total')
+
+        $results = @($state.Results.ToArray())
+        $total = Get-FslCleanupTotal -Summary $results
+        $labelTotals.Text = & $formatTotals $total $Prefix
+        $total
+    }
+
     $updateSelectionLabel = {
-        $checked = @($listView.CheckedItems).Count
-        $total = $listView.Items.Count
-        $labelSelection.Text = '{0} of {1} containers selected.' -f $checked, $total
+        $visible = $listView.Items.Count
+        $checkedVisible = @($listView.CheckedItems).Count
+        $hidden = $script:FslGuiContainers.Count - $visible
+
+        $text = '{0} of {1} shown container(s) selected' -f $checkedVisible, $visible
+        if ($hidden -gt 0) { $text += ' ({0} hidden)' -f $hidden }
+        $labelSelection.Text = $text
+    }
+
+    # Rebuilds the list from the scanned data, applying the ODFC filter and the
+    # current sort. Sorting happens on the objects, so Size is compared
+    # numerically rather than as formatted text.
+    $refreshList = {
+        $script:FslGuiSuppressEvents = $true
+        $listView.BeginUpdate()
+
+        try {
+            $listView.Items.Clear()
+
+            $visible = @($script:FslGuiContainers)
+            if ($checkHideOdfc.Checked) {
+                $visible = @($visible | Where-Object { $_.ContainerType -ne 'ODFC' })
+            }
+            if ($checkHideRw.Checked) {
+                $visible = @($visible | Where-Object { $_.ContainerType -ne 'RW' })
+            }
+
+            $property = $sortProperties[$script:FslGuiSortColumn]
+            if ($property) {
+                $visible = @($visible | Sort-Object -Property $property -Descending:$script:FslGuiSortDescending)
+            }
+
+            foreach ($container in $visible) {
+                $item = New-Object System.Windows.Forms.ListViewItem($container.Name)
+                $null = $item.SubItems.Add([string]$container.UserName)
+                $null = $item.SubItems.Add([string]$container.ContainerType)
+                $null = $item.SubItems.Add((Format-FslByteSize $container.SizeBytes))
+                $null = $item.SubItems.Add($container.LastWriteTime.ToString('yyyy-MM-dd HH:mm'))
+                $null = $item.SubItems.Add($(if ($container.IsLocked) { 'In use' } else { 'Free' }))
+                $item.Tag = $container.Path
+
+                if ($container.IsLocked) {
+                    $item.ForeColor = [System.Drawing.Color]::Gray
+                } else {
+                    $item.Checked = $script:FslGuiChecked.Contains($container.Path)
+                }
+
+                $null = $listView.Items.Add($item)
+            }
+
+            # Show the sort direction in the header of the active column.
+            for ($i = 0; $i -lt $listView.Columns.Count; $i++) {
+                $listView.Columns[$i].Text = if ($i -eq $script:FslGuiSortColumn) {
+                    '{0} {1}' -f $baseColumnTitles[$i], $(if ($script:FslGuiSortDescending) { [char]0x25BC } else { [char]0x25B2 })
+                } else {
+                    $baseColumnTitles[$i]
+                }
+            }
+        } finally {
+            $listView.EndUpdate()
+            $script:FslGuiSuppressEvents = $false
+            & $updateSelectionLabel
+        }
     }
 
     $setBusy = {
@@ -375,6 +579,7 @@ function Show-FslCleanupGui {
         $buttonSelectAll.Enabled   = -not $Busy
         $buttonSelectNone.Enabled  = -not $Busy
         $buttonInvert.Enabled      = -not $Busy
+        $checkHideOdfc.Enabled     = -not $Busy
     }
 
     # =====================================================================
@@ -424,53 +629,89 @@ function Show-FslCleanupGui {
         }
 
         $form.Cursor = [System.Windows.Forms.Cursors]::WaitCursor
-        $listView.Items.Clear()
         & $appendLog ('Scanning "{0}" ...' -f $textPath.Text)
 
         try {
             # -IncludeLocked so that in-use containers are visible but cannot
-            # be ticked - that is far less confusing than silently hiding them.
+            # be ticked - far less confusing than silently hiding them.
             $script:FslGuiContainers = @(Get-FslContainer -Path $textPath.Text -IncludeLocked)
 
+            $script:FslGuiByPath = @{}
+            $script:FslGuiChecked.Clear()
+
             foreach ($container in $script:FslGuiContainers) {
-                $item = New-Object System.Windows.Forms.ListViewItem($container.Name)
-                $null = $item.SubItems.Add([string]$container.UserName)
-                $null = $item.SubItems.Add([string]$container.ContainerType)
-                $null = $item.SubItems.Add((Format-FslByteSize $container.SizeBytes))
-                $null = $item.SubItems.Add($container.LastWriteTime.ToString('yyyy-MM-dd HH:mm'))
-                $null = $item.SubItems.Add($(if ($container.IsLocked) { 'In use' } else { 'Free' }))
-                $item.Tag = $container.Path
-
-                if ($container.IsLocked) {
-                    $item.ForeColor = [System.Drawing.Color]::Gray
-                } else {
-                    $item.Checked = $true
-                }
-
-                $null = $listView.Items.Add($item)
+                $script:FslGuiByPath[$container.Path] = $container
+                # Preselect everything that can actually be processed.
+                if (-not $container.IsLocked) { $null = $script:FslGuiChecked.Add($container.Path) }
             }
 
+            & $refreshList
+
             $locked = @($script:FslGuiContainers | Where-Object IsLocked).Count
-            & $appendLog ('Found {0} container(s), {1} of them in use (not selectable).' -f $script:FslGuiContainers.Count, $locked)
+            $odfc = @($script:FslGuiContainers | Where-Object { $_.ContainerType -eq 'ODFC' }).Count
+            $rw = @($script:FslGuiContainers | Where-Object { $_.ContainerType -eq 'RW' }).Count
+            $totalSize = ($script:FslGuiContainers | Measure-Object -Property SizeBytes -Sum).Sum
+
+            & $appendLog ('Found {0} container(s): {1} in use (not selectable), {2} Office (ODFC), {3} differencing (RW). Total size on disk: {4}.' -f
+                $script:FslGuiContainers.Count, $locked, $odfc, $rw, (Format-FslByteSize $totalSize))
+
+            if ($rw -gt 0 -and $checkHideRw.Checked) {
+                & $appendLog ('{0} differencing disk(s) are hidden - they are child disks and must not be compacted offline.' -f $rw)
+            }
         } catch {
             & $appendLog ('Scan failed: {0}' -f $_.Exception.Message)
         } finally {
             $form.Cursor = [System.Windows.Forms.Cursors]::Default
-            & $updateSelectionLabel
         }
+    })
+
+    # Click a column header to sort by it; click the same one again to reverse.
+    $listView.Add_ColumnClick({
+        param($eventSender, $eventArgs)
+
+        if ($listView.Items.Count -eq 0) { return }
+
+        if ($eventArgs.Column -eq $script:FslGuiSortColumn) {
+            $script:FslGuiSortDescending = -not $script:FslGuiSortDescending
+        } else {
+            $script:FslGuiSortColumn = $eventArgs.Column
+            # Size and date are most useful largest/newest first, text A-Z.
+            $script:FslGuiSortDescending = $eventArgs.Column -in 3, 4
+        }
+
+        & $refreshList
     })
 
     # A locked container must never become checked, however the user clicks.
     $listView.Add_ItemCheck({
         param($eventSender, $eventArgs)
+
+        if ($script:FslGuiSuppressEvents) { return }
+
         $item = $listView.Items[$eventArgs.Index]
+        $container = $script:FslGuiByPath[[string]$item.Tag]
+
         if ($eventArgs.NewValue -eq [System.Windows.Forms.CheckState]::Checked -and
-            $item.SubItems[5].Text -eq 'In use') {
+            $container -and $container.IsLocked) {
             $eventArgs.NewValue = [System.Windows.Forms.CheckState]::Unchecked
         }
     })
 
-    $listView.Add_ItemChecked({ & $updateSelectionLabel })
+    # Remember the selection by path so it survives sorting and filtering.
+    $listView.Add_ItemChecked({
+        param($eventSender, $eventArgs)
+
+        if ($script:FslGuiSuppressEvents) { return }
+
+        $path = [string]$eventArgs.Item.Tag
+        if ($eventArgs.Item.Checked) {
+            $null = $script:FslGuiChecked.Add($path)
+        } else {
+            $null = $script:FslGuiChecked.Remove($path)
+        }
+
+        & $updateSelectionLabel
+    })
 
     $buttonSelectAll.Add_Click({
         foreach ($item in $listView.Items) { $item.Checked = $true }
@@ -483,6 +724,11 @@ function Show-FslCleanupGui {
     $buttonInvert.Add_Click({
         foreach ($item in $listView.Items) { $item.Checked = -not $item.Checked }
     })
+
+    # Hidden containers stay selected in the backing set but are not part of the
+    # run - only what the list shows is processed.
+    $checkHideOdfc.Add_CheckedChanged({ & $refreshList })
+    $checkHideRw.Add_CheckedChanged({ & $refreshList })
 
     # --- Timer that drains the worker queue -------------------------------
     $timer = New-Object System.Windows.Forms.Timer
@@ -498,6 +744,9 @@ function Show-FslCleanupGui {
             $progressBar.Value = $percent
             $labelStatus.Text = '{0}/{1} - {2}' -f $state.Done, $state.Total, $state.Current
         }
+
+        # Running total, so long runs show progress in GB, not just in count.
+        $null = & $updateTotals 'Running total'
 
         if (-not $state.Finished) { return }
 
@@ -517,23 +766,25 @@ function Show-FslCleanupGui {
         } catch {
             & $appendLog ('Worker ended with an error: {0}' -f $_.Exception.Message)
         } finally {
-            if ($script:FslGuiShell)   { $script:FslGuiShell.Dispose();   $script:FslGuiShell = $null }
+            if ($script:FslGuiShell)    { $script:FslGuiShell.Dispose();    $script:FslGuiShell = $null }
             if ($script:FslGuiRunspace) { $script:FslGuiRunspace.Dispose(); $script:FslGuiRunspace = $null }
             $script:FslGuiHandle = $null
         }
 
-        $results = @($state.Results.ToArray())
-        if ($results.Count -gt 0) {
-            $deleted = ($results | Measure-Object -Property BytesDeleted -Sum).Sum
-            $saved = ($results | Measure-Object -Property SavedBytes -Sum).Sum
-            $failed = @($results | Where-Object { $_.Status -in 'Failed', 'CompletedWithErrors' }).Count
+        $total = & $updateTotals 'Total'
 
+        if ($total.ContainerCount -gt 0) {
             & $appendLog ''
-            & $appendLog ('-' * 78)
-            & $appendLog ('SUMMARY: {0} container(s), {1} with errors' -f $results.Count, $failed)
-            & $appendLog ('Data deleted    : {0}' -f (Format-FslByteSize $deleted))
-            & $appendLog ('Reclaimed on disk: {0}' -f (Format-FslByteSize $saved))
-            & $appendLog ('-' * 78)
+            & $appendLog ('=' * 78)
+            & $appendLog ('TOTAL OVER {0} CONTAINER(S){1}' -f $total.ContainerCount,
+                $(if ($total.ErrorCount -gt 0) { " - $($total.ErrorCount) with errors" } else { '' }))
+            & $appendLog ('=' * 78)
+            & $appendLog ('Data deleted        : {0:N2} GB  ({1} across {2:N0} files)' -f $total.DeletedGB, $total.DeletedFriendly, $total.FilesDeleted)
+            & $appendLog ('Container size before: {0:N2} GB  ({1})' -f $total.SizeBeforeGB, $total.SizeBeforeFriendly)
+            & $appendLog ('Container size after : {0:N2} GB  ({1})' -f $total.SizeAfterGB, $total.SizeAfterFriendly)
+            & $appendLog ('RECLAIMED ON DISK    : {0:N2} GB  ({1}, {2} %)' -f $total.ReclaimedGB, $total.ReclaimedFriendly, $total.ReclaimedPercent)
+            & $appendLog ('Average per container: {0:N2} GB' -f $total.AverageReclaimedGB)
+            & $appendLog ('=' * 78)
         }
 
         $labelStatus.Text = if ($state.Cancel) { 'Cancelled.' } else { 'Finished.' }
@@ -543,6 +794,8 @@ function Show-FslCleanupGui {
 
     # --- Start ------------------------------------------------------------
     $buttonStart.Add_Click({
+        # Only what the list currently shows is processed - a hidden ODFC
+        # container is never touched, even if it was ticked before hiding.
         $selected = @($listView.CheckedItems | ForEach-Object { [string]$_.Tag })
 
         if ($selected.Count -eq 0) {
@@ -555,8 +808,8 @@ function Show-FslCleanupGui {
         $reportOnly = $checkReportOnly.Checked
         $xmlPath = $textXml.Text
 
-        # Without a rule set there is nothing to clean. Compaction on its own
-        # is fine, but then the cleanup step has to be skipped explicitly.
+        # Without a rule set there is nothing to clean. Compaction on its own is
+        # fine, but then the cleanup step has to be skipped explicitly.
         $hasRules = (-not [string]::IsNullOrWhiteSpace($xmlPath)) -or $checkDefaultRules.Checked
         if (-not $hasRules) {
             if ($checkSkipCompact.Checked) {
@@ -583,6 +836,24 @@ function Show-FslCleanupGui {
             return
         }
 
+        # If the operator deliberately unhid and ticked differencing disks, the
+        # worker has to be allowed to process them - otherwise Invoke-FslCleanup
+        # would silently skip them and the selection would appear to do nothing.
+        $selectedRw = @($selected | Where-Object {
+            $container = $script:FslGuiByPath[$_]
+            $container -and $container.ContainerType -eq 'RW'
+        })
+
+        if ($selectedRw.Count -gt 0 -and -not $reportOnly) {
+            $answer = [System.Windows.Forms.MessageBox]::Show(
+                ("{0} of the selected container(s) are read-write differencing disks (RW).`n`n" +
+                 "These are child disks of a parent VHD/VHDX. Compacting them offline is not " +
+                 "supported and can damage the profile.`n`nProcess them anyway?") -f $selectedRw.Count,
+                'Differencing disks selected',
+                [System.Windows.Forms.MessageBoxButtons]::YesNo, [System.Windows.Forms.MessageBoxIcon]::Warning)
+            if ($answer -ne [System.Windows.Forms.DialogResult]::Yes) { return }
+        }
+
         if (-not $reportOnly) {
             $answer = [System.Windows.Forms.MessageBox]::Show(
                 ("This deletes data inside {0} profile container(s) and rewrites the VHD/VHDX files.`n`n" +
@@ -603,6 +874,7 @@ function Show-FslCleanupGui {
 
         $textLog.Clear()
         $progressBar.Value = 0
+        $labelTotals.Text = '  Running total: 0.00 GB deleted   |   0.00 GB reclaimed on disk   |   0 container(s)'
         & $setBusy $true
 
         $logFile = Join-Path -Path ([System.IO.Path]::GetTempPath()) -ChildPath (
@@ -610,23 +882,25 @@ function Show-FslCleanupGui {
 
         & $appendLog ('Log file: {0}' -f $logFile)
         & $appendLog ('Mode: {0}' -f $(if ($reportOnly) { 'analysis (no changes)' } else { 'cleanup and compaction' }))
+        & $appendLog ('Containers queued: {0}' -f $selected.Count)
         & $appendLog ''
 
         $arguments = @{
-            ModulePath          = $modulePath
-            Containers          = $selected
-            RedirectionsXml     = $xmlPath
-            IncludeDefaultRules = $checkDefaultRules.Checked
+            ModulePath           = $modulePath
+            Containers           = $selected
+            RedirectionsXml      = $xmlPath
+            IncludeDefaultRules  = $checkDefaultRules.Checked
             IncludeCommonFolders = $checkCommonFolders.Checked
-            EmptyRecycleBin     = $checkRecycleBin.Checked
-            SkipCompact         = $checkSkipCompact.Checked
-            SkipCleanup         = (-not $hasRules)
-            MinimumFileAgeDays  = [int]$numericAge.Value
-            CompactMode         = [string]$comboMode.SelectedItem
-            CompactMethod       = [string]$comboMethod.SelectedItem
-            CompactPassCount    = [int]$numericPasses.Value
-            ReportOnly          = $reportOnly
-            LogPath             = $logFile
+            EmptyRecycleBin      = $checkRecycleBin.Checked
+            SkipCompact          = $checkSkipCompact.Checked
+            SkipCleanup          = (-not $hasRules)
+            MinimumFileAgeDays   = [int]$numericAge.Value
+            CompactMode          = [string]$comboMode.SelectedItem
+            CompactMethod        = [string]$comboMethod.SelectedItem
+            CompactPassCount     = [int]$numericPasses.Value
+            ReportOnly           = $reportOnly
+            LogPath              = $logFile
+            IncludeDifferencingDisk = ($selectedRw.Count -gt 0)
         }
 
         # The worker loops over containers itself so that the run can be
@@ -659,6 +933,7 @@ function Show-FslCleanupGui {
                         ReportOnly           = $Arguments.ReportOnly
                         LogPath              = $Arguments.LogPath
                         AppendLog            = $true
+                        IncludeDifferencingDisk = $Arguments.IncludeDifferencingDisk
                         Confirm              = $false
                         ErrorAction          = 'Continue'
                     }
@@ -764,6 +1039,7 @@ function Show-FslCleanupGui {
             & $appendLog 'administrator to run a cleanup.'
         } else {
             & $appendLog 'Tip: start with "Analysis only" to see the savings potential safely.'
+            & $appendLog 'Click a column header to sort; the list starts with the largest first.'
         }
 
         if ($textPath.Text) { $buttonScan.PerformClick() }

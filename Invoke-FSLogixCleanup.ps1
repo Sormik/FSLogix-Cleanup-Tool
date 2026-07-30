@@ -40,7 +40,11 @@
     Documents, Pictures, ...). Without the switch they are only reported.
 
 .PARAMETER ContainerType
-    Profile, ODFC or All (default).
+    Profile, ODFC, RW or All (default).
+
+.PARAMETER IncludeDifferencingDisk
+    Also process read-write differencing disks (RW.vhdx, *_RW.vhdx). Skipped by
+    default: they are child disks and must not be compacted offline.
 
 .PARAMETER MinimumFileAgeDays
     Only delete files untouched for at least N days.
@@ -127,8 +131,11 @@ param(
     [switch] $IncludeCommonFolders,
 
     [Parameter()]
-    [ValidateSet('Profile', 'ODFC', 'All')]
+    [ValidateSet('Profile', 'ODFC', 'RW', 'All')]
     [string] $ContainerType = 'All',
+
+    [Parameter()]
+    [switch] $IncludeDifferencingDisk,
 
     [Parameter()]
     [ValidateRange(0, 3650)]
@@ -228,6 +235,7 @@ if (-not $ReportOnly -and -not $Force -and -not $WhatIfPreference) {
 $arguments = @{
     Path                 = $Path
     ContainerType        = $ContainerType
+    IncludeDifferencingDisk = $IncludeDifferencingDisk
     MinimumFileAgeDays   = $MinimumFileAgeDays
     MinimumSizeMB        = $MinimumSizeMB
     CompactMode          = $CompactMode
@@ -260,6 +268,33 @@ if ($results) {
                                           SavedFriendly, BytesDeletedFriendly, DurationSeconds |
         Out-Host
 
+    # Totals across all containers - the figure that matters on a run covering
+    # dozens of profiles, printed where it cannot be missed.
+    $total = Get-FslCleanupTotal -Summary $results
+
+    Write-Host ''
+    Write-Host ('=' * 62) -ForegroundColor Cyan
+    Write-Host ('  TOTAL OVER {0} CONTAINER(S){1}' -f $total.ContainerCount,
+        $(if ($total.ErrorCount -gt 0) { " - $($total.ErrorCount) with errors" } else { '' })) -ForegroundColor Cyan
+    Write-Host ('=' * 62) -ForegroundColor Cyan
+
+    if ($ReportOnly) {
+        Write-Host ('  Reclaimable (potential): {0,10:N2} GB   ({1})' -f $total.DeletedGB, $total.DeletedFriendly) -ForegroundColor Yellow
+        Write-Host ('  Files affected         : {0,10:N0}' -f $total.FilesDeleted)
+        Write-Host ('  Current total size     : {0,10:N2} GB' -f $total.SizeBeforeGB)
+        Write-Host ''
+        Write-Host '  Analysis mode - nothing was modified.' -ForegroundColor Yellow
+    } else {
+        Write-Host ('  Data deleted           : {0,10:N2} GB   ({1})' -f $total.DeletedGB, $total.DeletedFriendly)
+        Write-Host ('  Files deleted          : {0,10:N0}' -f $total.FilesDeleted)
+        Write-Host ('  Container size before  : {0,10:N2} GB' -f $total.SizeBeforeGB)
+        Write-Host ('  Container size after   : {0,10:N2} GB' -f $total.SizeAfterGB)
+        Write-Host ('  RECLAIMED ON STORAGE   : {0,10:N2} GB   ({1} %)' -f $total.ReclaimedGB, $total.ReclaimedPercent) -ForegroundColor Green
+        Write-Host ('  Average per container  : {0,10:N2} GB' -f $total.AverageReclaimedGB)
+    }
+
+    Write-Host ('=' * 62) -ForegroundColor Cyan
+    Write-Host ''
     Write-Host ("Log:    {0}" -f $LogPath) -ForegroundColor Cyan
     Write-Host ("Report: {0}.csv / {0}.json" -f $ReportPath) -ForegroundColor Cyan
 }

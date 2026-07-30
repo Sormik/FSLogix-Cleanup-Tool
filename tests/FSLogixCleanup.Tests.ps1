@@ -63,6 +63,28 @@ function Get-TestPath {
     Join-Path $Mount.ProfileRoot ($Relative -replace '/', [System.IO.Path]::DirectorySeparatorChar)
 }
 
+function New-TestSummary {
+    <# Minimal FSLogix.CleanupSummary stand-in for the aggregation tests. #>
+    param(
+        [string] $Name,
+        [long] $SizeBefore,
+        [long] $SizeAfter,
+        [long] $Deleted,
+        [long] $Files,
+        [string] $Status = 'Completed'
+    )
+
+    [PSCustomObject]@{
+        PSTypeName      = 'FSLogix.CleanupSummary'
+        Container       = $Name
+        SizeBeforeBytes = $SizeBefore
+        SizeAfterBytes  = $SizeAfter
+        BytesDeleted    = $Deleted
+        FilesDeleted    = $Files
+        Status          = $Status
+    }
+}
+
 BeforeAll {
     $script:ModuleRoot = Split-Path -Path $PSScriptRoot -Parent
     Import-Module (Join-Path $script:ModuleRoot 'FSLogixCleanup/FSLogixCleanup.psd1') -Force
@@ -400,6 +422,60 @@ Describe 'Clear-FslContainer' {
     }
 }
 
+Describe 'Get-FslCleanupTotal' {
+
+    It 'sums deleted and reclaimed space across containers' {
+        $total = Get-FslCleanupTotal -Summary @(
+            (New-TestSummary -Name 'a' -SizeBefore 10GB -SizeAfter 6GB  -Deleted 5GB -Files 1000)
+            (New-TestSummary -Name 'b' -SizeBefore 20GB -SizeAfter 12GB -Deleted 9GB -Files 2000)
+            (New-TestSummary -Name 'c' -SizeBefore 2GB  -SizeAfter 2GB  -Deleted 0   -Files 0)
+        )
+
+        $total.ContainerCount     | Should -Be 3
+        $total.DeletedGB          | Should -Be 14.0
+        $total.SizeBeforeGB       | Should -Be 32.0
+        $total.SizeAfterGB        | Should -Be 20.0
+        $total.ReclaimedGB        | Should -Be 12.0
+        $total.ReclaimedPercent   | Should -Be 37.5
+        $total.FilesDeleted       | Should -Be 3000
+        $total.AverageReclaimedGB | Should -Be 4.0
+    }
+
+    It 'returns zeros for an empty set instead of null' {
+        $total = Get-FslCleanupTotal -Summary @()
+
+        $total.ContainerCount   | Should -Be 0
+        $total.DeletedGB        | Should -Be 0
+        $total.ReclaimedGB      | Should -Be 0
+        $total.ReclaimedPercent | Should -Be 0
+    }
+
+    It 'tolerates $null' {
+        (Get-FslCleanupTotal -Summary $null).ContainerCount | Should -Be 0
+    }
+
+    It 'accepts pipeline input' {
+        $total = @(
+            (New-TestSummary -Name 'a' -SizeBefore 1GB -SizeAfter 1GB -Deleted 1GB -Files 5)
+            (New-TestSummary -Name 'b' -SizeBefore 1GB -SizeAfter 1GB -Deleted 1GB -Files 5)
+        ) | Get-FslCleanupTotal
+
+        $total.ContainerCount | Should -Be 2
+        $total.DeletedGB      | Should -Be 2.0
+    }
+
+    It 'counts both failure states as errors' {
+        $total = Get-FslCleanupTotal -Summary @(
+            (New-TestSummary -Name 'a' -SizeBefore 1GB -SizeAfter 1GB -Deleted 0   -Files 0 -Status 'Failed')
+            (New-TestSummary -Name 'b' -SizeBefore 2GB -SizeAfter 1GB -Deleted 1GB -Files 9 -Status 'CompletedWithErrors')
+            (New-TestSummary -Name 'c' -SizeBefore 1GB -SizeAfter 1GB -Deleted 0   -Files 0 -Status 'Analyzed')
+        )
+
+        $total.ErrorCount     | Should -Be 2
+        $total.SucceededCount | Should -Be 1
+    }
+}
+
 Describe 'Compaction passes' {
 
     <#
@@ -517,6 +593,50 @@ Describe 'Compaction passes' {
 
         $global:FslPassLog.Count | Should -Be 0
     }
+
+    It 'skips read-write differencing disks by default' {
+        # Compacting a child disk offline is unsupported, so RW containers must
+        # not reach Optimize-FslContainer without an explicit opt-in.
+        #
+        # This test needs a stub that always reports a saving: the default one
+        # counts globally, so its early-exit would kick in on the second
+        # container and blur the numbers being asserted here.
+        & $script:Module {
+            Set-Item -Path Function:\Optimize-FslContainer -Value {
+                [CmdletBinding(SupportsShouldProcess)]
+                param($Path, $Mode, $Method, $MinimumSavingMB, $UnlockTimeoutSeconds)
+
+                $null = $global:FslPassLog.Add((Split-Path $Path -Leaf))
+                [PSCustomObject]@{
+                    Path = $Path; Mode = $Mode; Method = 'Stub'
+                    SizeBeforeBytes = 100; SizeAfterBytes = 90
+                    SavedBytes = 1MB; SavedFriendly = 'stub'; SavedPercent = 1.0
+                    Success = $true; Skipped = $false; Error = $null; DurationSeconds = 0.1
+                }
+            }
+        }
+
+        $shareRoot = Split-Path $script:PassContainer -Parent
+        $rwContainer = Join-Path $shareRoot 'RW.vhdx'
+        Set-Content -LiteralPath $rwContainer -Value ('r' * 2048) -NoNewline
+
+        try {
+            $null = Invoke-FslCleanup -Path $shareRoot -SkipCleanup -Confirm:$false `
+                        -InformationAction SilentlyContinue -WarningAction SilentlyContinue
+
+            @($global:FslPassLog).Count | Should -Be 2 -Because 'only the profile container is compacted, twice'
+            $global:FslPassLog | Should -Not -Contain 'RW.vhdx'
+
+            $global:FslPassLog.Clear()
+            $null = Invoke-FslCleanup -Path $shareRoot -SkipCleanup -IncludeDifferencingDisk -Confirm:$false `
+                        -InformationAction SilentlyContinue -WarningAction SilentlyContinue
+
+            @($global:FslPassLog).Count | Should -Be 4 -Because 'both containers are compacted, twice each'
+            $global:FslPassLog | Should -Contain 'RW.vhdx'
+        } finally {
+            Remove-Item -LiteralPath $rwContainer -Force -ErrorAction SilentlyContinue
+        }
+    }
 }
 
 Describe 'Get-FslContainer' {
@@ -529,11 +649,22 @@ Describe 'Get-FslContainer' {
         Set-Content -LiteralPath (Join-Path $userDirectory 'Profile_jdoe.vhdx') -Value ('x' * 4096) -NoNewline
         Set-Content -LiteralPath (Join-Path $userDirectory 'ODFC_jdoe.vhdx')    -Value ('y' * 2048) -NoNewline
         Set-Content -LiteralPath (Join-Path $userDirectory 'notes.txt')         -Value 'not a container'
+
+        # Differencing disks in all three naming variants FSLogix produces.
+        $script:RwShare = Join-Path ([System.IO.Path]::GetTempPath()) ('fslrw_{0}' -f [guid]::NewGuid().ToString('N').Substring(0, 8))
+        $rwDirectory = Join-Path $script:RwShare 'S-1-5-21-1-2-3-1001_jdoe'
+        $null = New-Item -Path $rwDirectory -ItemType Directory -Force
+
+        foreach ($name in 'Profile_jdoe.vhdx', 'ODFC_jdoe.vhdx', 'RW.vhdx', 'Profile_jdoe_RW.vhdx', 'RW_cache.vhdx') {
+            Set-Content -LiteralPath (Join-Path $rwDirectory $name) -Value ('z' * 2048) -NoNewline
+        }
     }
 
     AfterAll {
-        if (Test-Path -LiteralPath $script:ShareRoot) {
-            Remove-Item -LiteralPath $script:ShareRoot -Recurse -Force -ErrorAction SilentlyContinue
+        foreach ($directory in $script:ShareRoot, $script:RwShare) {
+            if ($directory -and (Test-Path -LiteralPath $directory)) {
+                Remove-Item -LiteralPath $directory -Recurse -Force -ErrorAction SilentlyContinue
+            }
         }
     }
 
@@ -558,5 +689,36 @@ Describe 'Get-FslContainer' {
 
     It 'honours -MinimumSizeMB' {
         @(Get-FslContainer -Path $script:ShareRoot -MinimumSizeMB 1).Count | Should -Be 0
+    }
+
+    It 'classifies read-write differencing disks as RW' {
+        $containers = @(Get-FslContainer -Path $script:RwShare)
+        $byName = @{}
+        foreach ($container in $containers) { $byName[$container.Name] = $container }
+
+        $byName['RW.vhdx'].ContainerType              | Should -Be 'RW'
+        $byName['RW_cache.vhdx'].ContainerType        | Should -Be 'RW'
+        $byName['Profile_jdoe.vhdx'].ContainerType    | Should -Be 'Profile'
+        $byName['ODFC_jdoe.vhdx'].ContainerType       | Should -Be 'ODFC'
+    }
+
+    It 'treats Profile_<user>_RW.vhdx as RW, not as a profile container' {
+        # The RW suffix has to win: this is a child disk, not the profile store.
+        $container = @(Get-FslContainer -Path $script:RwShare) |
+            Where-Object Name -eq 'Profile_jdoe_RW.vhdx'
+
+        $container.ContainerType  | Should -Be 'RW'
+        $container.IsDifferencing | Should -BeTrue
+    }
+
+    It 'sets IsDifferencing only for RW containers' {
+        $containers = @(Get-FslContainer -Path $script:RwShare)
+
+        @($containers | Where-Object IsDifferencing).Count     | Should -Be 3
+        @($containers | Where-Object { -not $_.IsDifferencing }).Count | Should -Be 2
+    }
+
+    It 'filters on -ContainerType RW' {
+        @(Get-FslContainer -Path $script:RwShare -ContainerType RW).Count | Should -Be 3
     }
 }

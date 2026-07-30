@@ -28,6 +28,7 @@ Export-ModuleMember -Function @(
     'Invoke-FslCleanup'
     'Show-FslCleanupGui'
     'Get-FslContainer'
+    'Get-FslCleanupTotal'
     'Import-FslRedirection'
     'Import-FslCleanupRule'
     'Mount-FslContainer'

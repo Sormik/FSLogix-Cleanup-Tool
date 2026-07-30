@@ -100,10 +100,20 @@ The window lets you:
 - browse to the **Redirections.xml**
 - **Scan** and tick the containers to process — containers currently in use are
   listed in grey and cannot be selected
+- **sort by any column** by clicking its header; click again to reverse. The
+  list opens sorted by size, largest first. Size and date sort on their real
+  values, so 9 GB correctly ranks below 10 GB
+- **hide Office containers** (`Hide ODFC`) and **hide differencing disks**
+  (`Hide RW`, on by default) to get the list down to the profiles you care about
 - set the options: analysis mode, default cache rules, recycle bin, known
   folders, minimum file age, compaction mode/method and the number of
   compaction passes
-- follow the run in a live log and **Cancel** between containers
+- follow the run in a live log, watch the **running GB total** in the status
+  strip, and **Cancel** between containers
+
+Only what the list currently *shows* is processed. Hiding a container takes it
+out of the run even if it was ticked beforehand — the visible list is always the
+truth about what will happen.
 
 The work runs in a background runspace, so the window stays responsive.
 Scanning works in a normal session; mounting and compaction need an elevated
@@ -146,6 +156,10 @@ anything.
 # Skip small containers, force diskpart, three compaction passes
 .\Invoke-FSLogixCleanup.ps1 -Path \\fs01\fslogix$ -RedirectionsXml .\Redirections.xml `
                             -MinimumSizeMB 5120 -CompactMethod DiskPart -CompactPassCount 3
+
+# Profile containers only, ignoring Office containers
+.\Invoke-FSLogixCleanup.ps1 -Path \\fs01\fslogix$ -RedirectionsXml .\Redirections.xml `
+                            -ContainerType Profile
 
 # Unattended (scheduled task)
 .\Invoke-FSLogixCleanup.ps1 -Path \\fs01\fslogix$ -RedirectionsXml .\Redirections.xml `
@@ -247,12 +261,42 @@ Format:
 Custom rule file: `-CleanupRulesFile .\MyRules.json`.
 Individual categories: `-RuleCategory Browser, Teams`.
 
+## Container types
+
+`Get-FslContainer` classifies every VHD/VHDX it finds:
+
+| Type | Recognised by | Handling |
+|---|---|---|
+| `Profile` | `Profile_<user>.vhdx` | Processed normally. |
+| `ODFC` | `ODFC_<user>.vhdx` | Processed normally; hideable in the GUI. |
+| `RW` | `RW.vhdx`, `RW_*.vhdx`, `*_RW.vhdx` | **Skipped by default.** |
+| `Unknown` | anything else | Processed, profile root falls back to the volume root. |
+
+### Why RW containers are skipped
+
+`RW` files are read-write **differencing disks** — child disks of a parent
+VHD/VHDX, used by FSLogix in differencing-disk and Cloud Cache setups. They are
+not the profile store itself, and compacting a child disk offline is not
+supported: it can break the parent/child relationship and take the profile with
+it.
+
+So `Invoke-FslCleanup` skips them and says so in the log. Override with
+`-IncludeDifferencingDisk` if you know what you are doing. In the GUI they are
+hidden behind the `Hide RW` switch (on by default); unhide and tick one and you
+get an extra confirmation prompt before anything happens.
+
+Note the ordering: the RW patterns are tested **first**, so
+`Profile_jdoe_RW.vhdx` is correctly recognised as a differencing disk rather
+than as jdoe's profile container.
+
 ## Safety nets
 
 The tool deletes inside production profiles, so it is built defensively:
 
 - **Locked containers are skipped.** Detection works by opening the file
   exclusively — the most reliable test for whether someone is signed in.
+- **Differencing disks (RW) are skipped** unless explicitly included — see
+  above.
 - **Hard protection list.** `NTUSER.DAT`, `UsrClass.dat` and their transaction
   logs survive any rule, including one that names them explicitly.
 - **The profile root is never deleted.**
@@ -299,6 +343,48 @@ Details         : {…}   # per rule: path, bytes, files, success
 With `-ReportPath` you also get `<path>.csv` (overview) and `<path>.json`
 (including every rule detail).
 
+### Totals across all containers
+
+When a run covers many profiles, the per-container rows are not the interesting
+part — the sum is. Both the console and the log close with a totals block, and
+the GUI keeps a running total visible in its status strip:
+
+```
+==============================================================
+  TOTAL OVER 24 CONTAINER(S)
+==============================================================
+  Data deleted           :     412.80 GB   (412.8 GB)
+  Files deleted          :  3,914,220
+  Container size before  :   1,204.60 GB
+  Container size after   :     812.30 GB
+  RECLAIMED ON STORAGE   :     392.30 GB   (32.57 %)
+  Average per container  :      16.35 GB
+==============================================================
+```
+
+Two figures are reported deliberately, because they differ and the difference is
+the whole point of the tool:
+
+| Figure | Meaning |
+|---|---|
+| **Data deleted** | How much was removed *inside* the containers. |
+| **Reclaimed on storage** | How much the VHD/VHDX files actually shrank — what the storage got back. |
+
+Reclaimed is normally lower than deleted: compaction only releases whole blocks
+and a container keeps some slack. **If reclaimed is near zero while deleted is
+large, compaction did not work** — a fixed disk, a missing retrim, or a locked
+container.
+
+In analysis mode (`-ReportOnly`) the first figure is the savings potential and
+the second is 0, since nothing was modified.
+
+The same numbers are available as an object for your own reporting:
+
+```powershell
+$results = Invoke-FslCleanup -Path \\fs01\fslogix$ -RedirectionsXml .\Redirections.xml
+Get-FslCleanupTotal -Summary $results | Select-Object ContainerCount, DeletedGB, ReclaimedGB, ReclaimedPercent
+```
+
 ## Scheduled task
 
 ```powershell
@@ -331,7 +417,8 @@ FSLogix-Cleanup-Tool/
 │   ├── Public/                      Invoke-FslCleanup, Show-FslCleanupGui,
 │   │                                Get-FslContainer, Mount-/Dismount-FslContainer,
 │   │                                Clear-FslContainer, Optimize-FslContainer,
-│   │                                Import-FslRedirection, Test-FslPrerequisite
+│   │                                Import-FslRedirection, Get-FslCleanupTotal,
+│   │                                Test-FslPrerequisite
 │   └── Private/                     Logging, long-path deletion, path helpers
 ├── examples/
 │   └── Redirections.xml             Annotated template
@@ -362,6 +449,8 @@ Invoke-Pester .\tests\FSLogixCleanup.Tests.ps1
 | Individual paths remain | Antivirus holding handles. Check the debug-level log: `-Debug`. |
 | Run is very slow | `-SkipSizeCalculation` skips the up-front measurement, `-CompactMode Quick` the full compaction. |
 | GUI does not open | Windows Forms is unavailable (non-Windows, or PowerShell 7 without the Windows Desktop runtime). Use the command line. |
+| Selected containers are not processed | They are hidden by a filter, or they are RW differencing disks. Only the visible list runs; RW needs `-IncludeDifferencingDisk`. |
+| Deleted GB is large, reclaimed GB is ~0 | Compaction did not take effect: fixed disk, retrim failed, or the container was locked. Check the log for the compaction line. |
 
 Verbose log: `-LogPath C:\Logs\fslogix.log -Verbose`
 
