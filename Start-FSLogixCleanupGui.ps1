@@ -9,6 +9,8 @@
     In the window you can:
       - browse to the container share or a single VHD/VHDX file
       - browse to the Redirections.xml
+      - sort by any column (size sorts numerically) and hide ODFC or RW
+        containers with a switch
       - scan and tick the containers to process
       - choose options (analysis mode, default cache rules, compaction passes)
       - watch the run in a live log and cancel between containers
@@ -39,7 +41,13 @@ param(
     [string] $Path,
 
     [Parameter(Position = 1)]
-    [string] $RedirectionsXml
+    [string] $RedirectionsXml,
+
+    [Parameter()]
+    [switch] $HideOdfc,
+
+    [Parameter()]
+    [switch] $ShowDifferencingDisk
 )
 
 $ErrorActionPreference = 'Stop'
@@ -51,4 +59,5 @@ if (-not (Test-Path -LiteralPath $modulePath)) {
 
 Import-Module -Name $modulePath -Force -ErrorAction Stop
 
-Show-FslCleanupGui -Path $Path -RedirectionsXml $RedirectionsXml
+Show-FslCleanupGui -Path $Path -RedirectionsXml $RedirectionsXml `
+                   -HideOdfc:$HideOdfc -ShowDifferencingDisk:$ShowDifferencingDisk

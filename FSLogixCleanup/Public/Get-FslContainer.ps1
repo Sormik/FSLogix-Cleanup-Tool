@@ -10,6 +10,12 @@ function Get-FslContainer {
             <Share>\<user>_<SID>\Profile_<user>.vhdx        (FlipFlopProfileDirectoryName = 1)
         Office containers are named ODFC_<user>.vhdx accordingly.
 
+        Read-write differencing disks (RW.vhdx, RW_*.vhdx, *_RW.vhdx) are
+        reported with ContainerType 'RW' and IsDifferencing = $true. They are
+        child disks, not the profile store itself, and must not be compacted
+        offline - Invoke-FslCleanup therefore skips them unless explicitly told
+        otherwise.
+
         Each container is also checked for an exclusive lock (= user signed
         in). Locked containers must never be processed - writing to one during
         an active session corrupts the profile.
@@ -19,7 +25,8 @@ function Get-FslContainer {
         VHD/VHDX file. Multiple paths are allowed.
 
     .PARAMETER ContainerType
-        Filter on profile containers, Office containers (ODFC) or both.
+        Filter on profile containers, Office containers (ODFC), read-write
+        differencing disks (RW), or all of them.
 
     .PARAMETER Depth
         Search depth below -Path. Default 2 (share -> user folder -> file).
@@ -46,7 +53,7 @@ function Get-FslContainer {
         [string[]] $Path,
 
         [Parameter()]
-        [ValidateSet('Profile', 'ODFC', 'All')]
+        [ValidateSet('Profile', 'ODFC', 'RW', 'All')]
         [string] $ContainerType = 'All',
 
         [Parameter()]
@@ -76,7 +83,13 @@ function Get-FslContainer {
             }
 
             foreach ($file in $files) {
+                # RW patterns are tested first on purpose: a differencing disk
+                # can be named Profile_<user>_RW.vhdx, which would otherwise be
+                # misread as the profile container itself.
                 $type = switch -Regex ($file.BaseName) {
+                    '^RW$'          { 'RW';      break }
+                    '^RW[_\-]'      { 'RW';      break }
+                    '[_\-]RW$'      { 'RW';      break }
                     '^ODFC[_\-]'    { 'ODFC';    break }
                     '^Profile[_\-]' { 'Profile'; break }
                     default         { 'Unknown' }
@@ -93,17 +106,18 @@ function Get-FslContainer {
                 }
 
                 [PSCustomObject]@{
-                    PSTypeName    = 'FSLogix.Container'
-                    Path          = $file.FullName
-                    Name          = $file.Name
-                    ContainerType = $type
-                    UserName      = Get-FslUserNameFromPath -Path $file.FullName
-                    SizeBytes     = $file.Length
-                    SizeGB        = [Math]::Round($file.Length / 1GB, 2)
-                    LastWriteTime = $file.LastWriteTime
-                    IsLocked      = $isLocked
-                    StorageType   = if ($file.Extension -eq '.vhdx') { 'VHDX' } else { 'VHD' }
-                    Directory     = $file.DirectoryName
+                    PSTypeName     = 'FSLogix.Container'
+                    Path           = $file.FullName
+                    Name           = $file.Name
+                    ContainerType  = $type
+                    UserName       = Get-FslUserNameFromPath -Path $file.FullName
+                    SizeBytes      = $file.Length
+                    SizeGB         = [Math]::Round($file.Length / 1GB, 2)
+                    LastWriteTime  = $file.LastWriteTime
+                    IsLocked       = $isLocked
+                    IsDifferencing = ($type -eq 'RW')
+                    StorageType    = if ($file.Extension -eq '.vhdx') { 'VHDX' } else { 'VHD' }
+                    Directory      = $file.DirectoryName
                 }
             }
         }
