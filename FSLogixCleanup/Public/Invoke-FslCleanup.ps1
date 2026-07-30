@@ -1,96 +1,109 @@
 function Invoke-FslCleanup {
     <#
     .SYNOPSIS
-        Bereinigt FSLogix Container anhand der Redirections.xml und gibt den
-        belegten Speicherplatz der VHDX wieder frei.
+        Cleans FSLogix containers based on Redirections.xml and reclaims the
+        allocated space of the VHD/VHDX.
 
     .DESCRIPTION
-        Fuehrt den kompletten Ablauf je Container aus:
+        Runs the full sequence per container:
 
-            1. Sperre pruefen  - angemeldete Benutzer werden uebersprungen
-            2. Einbinden       - ueber Verzeichnis-Mountpoint, ohne Laufwerksbuchstabe
-            3. Bereinigen      - Regeln aus Redirections.xml (+ optionale JSON-Regeln)
-            4. Retrim          - freie Bloecke im Gast per UNMAP melden
-            5. Abhaengen
-            6. Kompaktieren    - Optimize-VHD oder diskpart
-            7. Berichten       - Objekt je Container, optional CSV/JSON
+            1. Check lock      - containers of signed-in users are skipped
+            2. Mount           - via directory mount point, no drive letter
+            3. Clean           - rules from Redirections.xml (+ optional JSON rules)
+            4. Retrim          - report free blocks to the virtual disk (UNMAP)
+            5. Dismount
+            6. Compact         - Optimize-VHD or diskpart, repeated
+                                 -CompactPassCount times (default 2)
+            7. Report          - one object per container, optionally CSV/JSON
 
-        Jeder Container wird unabhaengig behandelt: ein Fehler bricht den
-        Gesamtlauf nicht ab, sondern wird im Ergebnisobjekt vermerkt.
+        Each container is handled independently: a failure does not abort the
+        overall run, it is recorded in the result object instead.
+
+        Why compaction runs twice by default: the first pass frees the blocks
+        that the retrim reported. It can itself relocate metadata and leave
+        further reclaimable blocks behind, so a second pass regularly gains
+        additional space. The loop exits early once a pass reclaims nothing.
 
     .PARAMETER Path
-        Wurzelverzeichnis der Container-Freigabe oder Pfade einzelner
-        VHD/VHDX-Dateien.
+        Root directory of the container share, or paths to individual VHD/VHDX
+        files.
 
     .PARAMETER RedirectionsXml
-        Pfad zur Redirections.xml, aus der die Loeschregeln abgeleitet werden.
-        Optional, wenn stattdessen -IncludeDefaultRules oder -CleanupRulesFile
-        ein Regelwerk liefert.
+        Path to the Redirections.xml the delete rules are derived from.
+        Optional when -IncludeDefaultRules or -CleanupRulesFile supplies a rule
+        set instead.
 
     .PARAMETER CleanupRulesFile
-        Zusaetzliche Regeldatei im JSON-Format. Ohne Angabe und mit
-        -IncludeDefaultRules wird Config\DefaultCleanupRules.json verwendet.
+        Additional rule file in JSON format. Without it, -IncludeDefaultRules
+        uses Config\DefaultCleanupRules.json.
 
     .PARAMETER IncludeDefaultRules
-        Aktiviert die mitgelieferten Regeln fuer bekannte Cache- und
-        Temp-Pfade (Browser, Teams, Windows Error Reporting ...).
+        Enable the shipped rules for well-known cache and temp paths
+        (browsers, Teams, Windows Error Reporting, ...).
 
     .PARAMETER RuleCategory
-        Beschraenkt die JSON-Regeln auf einzelne Kategorien.
+        Restrict the JSON rules to individual categories.
 
     .PARAMETER IncludeCommonFolders
-        Loescht auch die ueber ExcludeCommonFolders markierten Known Folders
-        (Desktop, Dokumente, Bilder ...). Ohne den Schalter werden sie nur
-        berichtet - dort liegen echte Benutzerdaten.
+        Also delete the known folders flagged via ExcludeCommonFolders
+        (Desktop, Documents, Pictures, ...). Without the switch they are only
+        reported - real user data lives there.
 
     .PARAMETER ContainerType
-        Profile, ODFC oder All (Standard).
+        Profile, ODFC or All (default).
 
     .PARAMETER MinimumFileAgeDays
-        Nur Dateien loeschen, die mindestens N Tage nicht mehr geaendert wurden.
+        Only delete files untouched for at least N days.
 
     .PARAMETER MinimumSizeMB
-        Container unterhalb dieser Groesse ueberspringen.
+        Skip containers smaller than this.
 
     .PARAMETER EmptyRecycleBin
-        Leert zusaetzlich den Papierkorb im Container.
+        Also empty the recycle bin inside the container.
 
     .PARAMETER SkipCleanup
-        Nur kompaktieren, nichts loeschen.
+        Compact only, delete nothing.
 
     .PARAMETER SkipCompact
-        Nur bereinigen, nicht kompaktieren.
+        Clean only, do not compact.
 
     .PARAMETER CompactMode
-        Kompaktierungsmodus, siehe Optimize-FslContainer. Standard 'Full'.
+        Compaction mode, see Optimize-FslContainer. Default 'Full'.
 
     .PARAMETER CompactMethod
-        Auto (Standard), OptimizeVHD oder DiskPart.
+        Auto (default), OptimizeVHD or DiskPart.
+
+    .PARAMETER CompactPassCount
+        How many times compaction runs per container. Default 2. The loop stops
+        early as soon as a pass reclaims no further space.
 
     .PARAMETER ReportOnly
-        Analyselauf: bindet die Container schreibgeschuetzt ein, ermittelt das
-        Einsparpotenzial und veraendert nichts. Der empfohlene erste Schritt.
+        Analysis run: mounts the containers read-only, determines the savings
+        potential and changes nothing. The recommended first step.
 
     .PARAMETER MountRoot
-        Basisverzeichnis der Mountpoints. Standard %TEMP%\FSLogixCleanup.
+        Base directory for mount points. Default <temp>\FSLogixCleanup.
 
     .PARAMETER LogPath
-        Pfad der Logdatei. Ohne Angabe wird nur in die PowerShell-Streams
-        geschrieben.
+        Log file path. Without it output only goes to the PowerShell streams.
+
+    .PARAMETER AppendLog
+        Append to an existing log file instead of overwriting it. Used when
+        several invocations should share one log (for example from the GUI).
 
     .PARAMETER ReportPath
-        Basispfad fuer den Report. Es entstehen <ReportPath>.csv und
+        Base path for the report. Produces <ReportPath>.csv and
         <ReportPath>.json.
 
     .PARAMETER ContinueOnError
-        Standardverhalten; explizit deaktivierbar mit -ContinueOnError:$false,
-        dann bricht der erste Containerfehler den Lauf ab.
+        Default behaviour; disable explicitly with -ContinueOnError:$false to
+        make the first container failure abort the run.
 
     .EXAMPLE
         Invoke-FslCleanup -Path \\fs01\fslogix$ -RedirectionsXml \\fs01\fslogix$\Redirections.xml -ReportOnly
 
-        Analysiert alle Container und zeigt das Einsparpotenzial, ohne etwas
-        zu veraendern.
+        Analyses all containers and shows the savings potential without
+        changing anything.
 
     .EXAMPLE
         Invoke-FslCleanup -Path \\fs01\fslogix$ `
@@ -98,15 +111,15 @@ function Invoke-FslCleanup {
                           -IncludeDefaultRules -EmptyRecycleBin `
                           -LogPath C:\Logs\fslogix.log -ReportPath C:\Logs\fslogix-report
 
-        Scharfer Lauf mit Standardregeln, Papierkorb und vollstaendigem Report.
+        Real run with the default rules, recycle bin and a full report.
 
     .EXAMPLE
         Invoke-FslCleanup -Path D:\Profiles\Profile_jdoe.vhdx -SkipCleanup -CompactMode Quick
 
-        Nur Kompaktierung eines einzelnen Containers.
+        Compaction only, for a single container.
 
     .OUTPUTS
-        PSCustomObject vom Typ FSLogix.CleanupSummary je Container.
+        PSCustomObject of type FSLogix.CleanupSummary, one per container.
     #>
     [CmdletBinding(SupportsShouldProcess, ConfirmImpact = 'High', DefaultParameterSetName = 'Default')]
     [OutputType([PSCustomObject])]
@@ -160,15 +173,22 @@ function Invoke-FslCleanup {
         [string] $CompactMethod = 'Auto',
 
         [Parameter()]
-        [switch] $ReportOnly,
+        [ValidateRange(1, 10)]
+        [int] $CompactPassCount = 2,
 
         [Parameter()]
-        # GetTempPath() statt $env:TEMP: die .NET-API ist immer gesetzt, auch im
-        # SYSTEM-Kontext eines geplanten Tasks ohne Benutzerprofil.
+        [switch] $ReportOnly,
+
+        # GetTempPath() rather than $env:TEMP: the .NET API is always defined,
+        # including in the SYSTEM context of a scheduled task with no profile.
+        [Parameter()]
         [string] $MountRoot = (Join-Path -Path ([System.IO.Path]::GetTempPath()) -ChildPath 'FSLogixCleanup'),
 
         [Parameter()]
         [string] $LogPath,
+
+        [Parameter()]
+        [switch] $AppendLog,
 
         [Parameter()]
         [string] $ReportPath,
@@ -181,15 +201,15 @@ function Invoke-FslCleanup {
     )
 
     begin {
-        if ($LogPath) { Start-FslLogFile -Path $LogPath }
+        if ($LogPath) { Start-FslLogFile -Path $LogPath -Append:$AppendLog }
 
         Assert-FslPrerequisite
 
         if ($SkipCleanup -and $SkipCompact) {
-            throw '-SkipCleanup und -SkipCompact schliessen einander aus - es bliebe nichts zu tun.'
+            throw '-SkipCleanup and -SkipCompact are mutually exclusive - nothing would be left to do.'
         }
 
-        # --- Regelwerk zusammenstellen -------------------------------------
+        # --- Assemble the rule set -----------------------------------------
         $rules = [System.Collections.Generic.List[PSCustomObject]]::new()
 
         if ($RedirectionsXml) {
@@ -201,22 +221,22 @@ function Invoke-FslCleanup {
             $rulesFile = if ($CleanupRulesFile) {
                 $CleanupRulesFile
             } else {
-                Join-Path -Path $script:FslModuleRoot -ChildPath 'Config\DefaultCleanupRules.json'
+                Join-Path -Path $script:FslModuleRoot -ChildPath 'Config/DefaultCleanupRules.json'
             }
 
             $cleanupSet = Import-FslCleanupRule -Path $rulesFile -Category $RuleCategory
             foreach ($rule in $cleanupSet.Rules) { $rules.Add($rule) }
         }
 
-        # Ein Regelwerk aus reinen JSON-Regeln ist zulaessig - eine
-        # Redirections.xml ist nicht zwingend, nur irgendein Regelwerk.
+        # A rule set consisting only of JSON rules is valid - a Redirections.xml
+        # is not mandatory, only some rule set is.
         if (-not $SkipCleanup -and $rules.Count -eq 0) {
-            throw 'Kein Regelwerk vorhanden. -RedirectionsXml und/oder -IncludeDefaultRules bzw. -CleanupRulesFile angeben, oder -SkipCleanup setzen.'
+            throw 'No rule set available. Provide -RedirectionsXml and/or -IncludeDefaultRules or -CleanupRulesFile, or set -SkipCleanup.'
         }
 
-        Write-FslLog -Message ('Regelwerk: {0} Regeln aktiv.' -f $rules.Count) -Level Info
+        Write-FslLog -Message ('Rule set: {0} active rules.' -f $rules.Count) -Level Info
         if ($ReportOnly) {
-            Write-FslLog -Message 'ANALYSEMODUS (-ReportOnly): es werden keine Daten veraendert.' -Level Info
+            Write-FslLog -Message 'ANALYSIS MODE (-ReportOnly): nothing will be modified.' -Level Info
         }
 
         $summaries = [System.Collections.Generic.List[PSCustomObject]]::new()
@@ -227,11 +247,11 @@ function Invoke-FslCleanup {
         $containers = @(Get-FslContainer -Path $Path -ContainerType $ContainerType -MinimumSizeMB $MinimumSizeMB)
 
         if ($containers.Count -eq 0) {
-            Write-FslLog -Message 'Keine bearbeitbaren Container gefunden.' -Level Warning
+            Write-FslLog -Message 'No processable containers found.' -Level Warning
             return
         }
 
-        Write-FslLog -Message ('{0} Container zur Bearbeitung.' -f $containers.Count) -Level Info
+        Write-FslLog -Message ('{0} container(s) queued for processing.' -f $containers.Count) -Level Info
 
         $index = 0
         foreach ($container in $containers) {
@@ -242,31 +262,32 @@ function Invoke-FslCleanup {
             $status = '{0}/{1}: {2}' -f $index, $containers.Count, $containerName
             Write-Progress -Activity $activity -Status $status -PercentComplete (($index / $containers.Count) * 100)
 
-            $action = if ($ReportOnly) { 'Analysieren' } else { 'Bereinigen und kompaktieren' }
+            $action = if ($ReportOnly) { 'Analyse' } else { 'Clean and compact' }
             if (-not $ReportOnly -and -not $PSCmdlet.ShouldProcess($container.Path, $action)) { continue }
 
             $summary = [PSCustomObject]@{
-                PSTypeName          = 'FSLogix.CleanupSummary'
-                Container           = $containerName
-                Path                = $container.Path
-                UserName            = $container.UserName
-                ContainerType       = $container.ContainerType
-                SizeBeforeBytes     = $container.SizeBytes
-                SizeBeforeFriendly  = Format-FslByteSize $container.SizeBytes
-                SizeAfterBytes      = $container.SizeBytes
-                SizeAfterFriendly   = Format-FslByteSize $container.SizeBytes
-                SavedBytes          = 0L
-                SavedFriendly       = '0 B'
-                SavedPercent        = 0.0
-                BytesDeleted        = 0L
+                PSTypeName           = 'FSLogix.CleanupSummary'
+                Container            = $containerName
+                Path                 = $container.Path
+                UserName             = $container.UserName
+                ContainerType        = $container.ContainerType
+                SizeBeforeBytes      = $container.SizeBytes
+                SizeBeforeFriendly   = Format-FslByteSize $container.SizeBytes
+                SizeAfterBytes       = $container.SizeBytes
+                SizeAfterFriendly    = Format-FslByteSize $container.SizeBytes
+                SavedBytes           = 0L
+                SavedFriendly        = '0 B'
+                SavedPercent         = 0.0
+                BytesDeleted         = 0L
                 BytesDeletedFriendly = '0 B'
-                FilesDeleted        = 0L
-                CompactionMethod    = $null
-                Status              = 'Pending'
-                Error               = $null
-                DurationSeconds     = 0.0
-                StartTime           = Get-Date
-                Details             = @()
+                FilesDeleted         = 0L
+                CompactionMethod     = $null
+                CompactionPasses     = 0
+                Status               = 'Pending'
+                Error                = $null
+                DurationSeconds      = 0.0
+                StartTime            = Get-Date
+                Details              = @()
             }
 
             $stopwatch = [System.Diagnostics.Stopwatch]::StartNew()
@@ -275,7 +296,7 @@ function Invoke-FslCleanup {
             try {
                 Write-FslLog -Message ('Start ({0}, {1})' -f $container.ContainerType, (Format-FslByteSize $container.SizeBytes)) -Level Info -Container $containerName
 
-                # --- 1. Einbinden und bereinigen ---------------------------
+                # --- 1. Mount and clean ------------------------------------
                 if (-not $SkipCleanup) {
                     $mount = Mount-FslContainer -Path $container.Path -MountRoot $MountRoot -ReadOnly:$ReportOnly
 
@@ -295,7 +316,7 @@ function Invoke-FslCleanup {
                         $summary.Details = $cleanupResult.Details
                     }
 
-                    # --- 2. Retrim vor dem Abhaengen -----------------------
+                    # --- 2. Retrim before dismounting ----------------------
                     if (-not $ReportOnly -and -not $SkipCompact) {
                         Invoke-FslVolumeRetrim -MountedContainer $mount -Confirm:$false
                     }
@@ -304,20 +325,34 @@ function Invoke-FslCleanup {
                     $mount = $null
                 }
 
-                # --- 3. Kompaktieren ---------------------------------------
+                # --- 3. Compact (repeated) ---------------------------------
                 if (-not $SkipCompact -and -not $ReportOnly) {
-                    # Nach dem Retrim sind die freien Bloecke bereits gemeldet;
-                    # 'Full' bleibt trotzdem gruendlicher und ist Standard.
-                    $compaction = Optimize-FslContainer `
-                        -Path $container.Path `
-                        -Mode $CompactMode `
-                        -Method $CompactMethod `
-                        -Confirm:$false
+                    for ($pass = 1; $pass -le $CompactPassCount; $pass++) {
+                        Write-FslLog -Message ('Compaction pass {0}/{1}...' -f $pass, $CompactPassCount) -Level Verbose -Container $containerName
 
-                    $summary.CompactionMethod = $compaction.Method
+                        $compaction = Optimize-FslContainer `
+                            -Path $container.Path `
+                            -Mode $CompactMode `
+                            -Method $CompactMethod `
+                            -Confirm:$false
 
-                    if (-not $compaction.Success -and -not $compaction.Skipped) {
-                        $summary.Error = $compaction.Error
+                        $summary.CompactionMethod = $compaction.Method
+                        $summary.CompactionPasses = $pass
+
+                        if (-not $compaction.Success -and -not $compaction.Skipped) {
+                            $summary.Error = $compaction.Error
+                            break
+                        }
+                        if ($compaction.Skipped) { break }
+
+                        # A pass that reclaims nothing means the following ones
+                        # would not either - stop and save the runtime.
+                        if ($compaction.SavedBytes -le 0) {
+                            if ($pass -lt $CompactPassCount) {
+                                Write-FslLog -Message ('Pass {0} reclaimed nothing - skipping the remaining passes.' -f $pass) -Level Verbose -Container $containerName
+                            }
+                            break
+                        }
                     }
                 }
 
@@ -325,7 +360,7 @@ function Invoke-FslCleanup {
             } catch {
                 $summary.Status = 'Failed'
                 $summary.Error = $_.Exception.Message
-                Write-FslLog -Message ('Fehler: {0}' -f $_.Exception.Message) -Level Error -Container $containerName
+                Write-FslLog -Message ('Error: {0}' -f $_.Exception.Message) -Level Error -Container $containerName
 
                 if (-not $ContinueOnError) {
                     if ($mount) {
@@ -335,23 +370,24 @@ function Invoke-FslCleanup {
                     throw
                 }
             } finally {
-                # Ein haengender Mount sperrt die Containerdatei dauerhaft -
-                # deshalb hier bedingungslos aufraeumen.
+                # A dangling mount locks the container file permanently, so
+                # clean up unconditionally.
                 if ($mount) {
                     try { Dismount-FslContainer -InputObject $mount -Confirm:$false } catch {
-                        Write-FslLog -Message ('Aufraeumen fehlgeschlagen: {0}' -f $_.Exception.Message) -Level Error -Container $containerName
+                        Write-FslLog -Message ('Cleanup failed: {0}' -f $_.Exception.Message) -Level Error -Container $containerName
                     }
                 }
 
                 $stopwatch.Stop()
                 $summary.DurationSeconds = [Math]::Round($stopwatch.Elapsed.TotalSeconds, 1)
 
-                # Bewusst kein 'try as expression' - das gibt es erst ab PowerShell 7.
+                # Deliberately no 'try as expression' - that only exists in
+                # PowerShell 7 and later.
                 $sizeAfter = $container.SizeBytes
                 try {
                     $sizeAfter = (Get-Item -LiteralPath $container.Path -ErrorAction Stop).Length
                 } catch {
-                    Write-FslLog -Message ('Groesse nach dem Lauf nicht lesbar: {0}' -f $_.Exception.Message) -Level Debug -Container $containerName
+                    Write-FslLog -Message ('Size after the run not readable: {0}' -f $_.Exception.Message) -Level Debug -Container $containerName
                 }
 
                 $summary.SizeAfterBytes = $sizeAfter
@@ -364,7 +400,7 @@ function Invoke-FslCleanup {
             }
 
             Write-FslLog -Level Info -Container $containerName -Message (
-                '{0}: geloescht {1} ({2} Dateien), Container {3} -> {4} ({5} freigegeben, {6} s)' -f
+                '{0}: deleted {1} ({2} files), container {3} -> {4} ({5} reclaimed, {6} s)' -f
                     $summary.Status, $summary.BytesDeletedFriendly, $summary.FilesDeleted,
                     $summary.SizeBeforeFriendly, $summary.SizeAfterFriendly,
                     $summary.SavedFriendly, $summary.DurationSeconds)
@@ -392,7 +428,7 @@ function Invoke-FslCleanup {
 function Write-FslSummary {
     <#
     .SYNOPSIS
-        Schreibt die Gesamtauswertung eines Laufs ins Log.
+        Writes the overall run summary to the log.
     #>
     [CmdletBinding()]
     param(
@@ -414,14 +450,14 @@ function Write-FslSummary {
     $lines = @(
         ''
         '-' * 78
-        $(if ($ReportOnly) { 'ZUSAMMENFASSUNG (Analysemodus - nichts veraendert)' } else { 'ZUSAMMENFASSUNG' })
+        $(if ($ReportOnly) { 'SUMMARY (analysis mode - nothing was modified)' } else { 'SUMMARY' })
         '-' * 78
-        'Container verarbeitet   : {0}' -f $Summary.Count
-        'Davon mit Fehlern       : {0}' -f $failed
-        'Geloeschte Daten        : {0} in {1} Dateien' -f (Format-FslByteSize $totalDeleted), $totalFiles
-        'Containergroesse vorher : {0}' -f (Format-FslByteSize $totalBefore)
-        'Containergroesse nachher: {0}' -f (Format-FslByteSize $totalAfter)
-        'Auf dem Storage frei    : {0} ({1} %)' -f (Format-FslByteSize ($totalBefore - $totalAfter)), $savedPercent
+        'Containers processed : {0}' -f $Summary.Count
+        'With errors          : {0}' -f $failed
+        'Data deleted         : {0} across {1} files' -f (Format-FslByteSize $totalDeleted), $totalFiles
+        'Container size before: {0}' -f (Format-FslByteSize $totalBefore)
+        'Container size after : {0}' -f (Format-FslByteSize $totalAfter)
+        'Reclaimed on storage : {0} ({1} %)' -f (Format-FslByteSize ($totalBefore - $totalAfter)), $savedPercent
         '-' * 78
     )
 
@@ -431,7 +467,7 @@ function Write-FslSummary {
 function Export-FslReport {
     <#
     .SYNOPSIS
-        Schreibt den Lauf als CSV (Uebersicht) und JSON (inkl. Regeldetails).
+        Writes the run as CSV (overview) and JSON (including rule details).
     #>
     [CmdletBinding()]
     param(
@@ -454,13 +490,14 @@ function Export-FslReport {
         $Summary |
             Select-Object Container, UserName, ContainerType, Status,
                           SizeBeforeFriendly, SizeAfterFriendly, SavedFriendly, SavedPercent,
-                          BytesDeletedFriendly, FilesDeleted, CompactionMethod, DurationSeconds, Error |
+                          BytesDeletedFriendly, FilesDeleted, CompactionMethod, CompactionPasses,
+                          DurationSeconds, Error |
             Export-Csv -LiteralPath $csvPath -NoTypeInformation -Encoding UTF8 -Force
 
         $Summary | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $jsonPath -Encoding UTF8 -Force
 
-        Write-FslLog -Message ("Report geschrieben: '{0}' und '{1}'." -f $csvPath, $jsonPath) -Level Info
+        Write-FslLog -Message ("Report written: '{0}' and '{1}'." -f $csvPath, $jsonPath) -Level Info
     } catch {
-        Write-FslLog -Message ("Report konnte nicht geschrieben werden: {0}" -f $_.Exception.Message) -Level Warning
+        Write-FslLog -Message ("Could not write the report: {0}" -f $_.Exception.Message) -Level Warning
     }
 }

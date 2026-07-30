@@ -1,14 +1,14 @@
 #Requires -Version 5.1
 
-# Version 1.0 statt Latest: sie faengt nicht initialisierte Variablen ab, laesst
-# aber den Zugriff auf optionale Felder aus JSON-/XML-Objekten zu, die je nach
-# Konfigurationsdatei fehlen duerfen.
+# Version 1.0 rather than Latest: it catches uninitialised variables but still
+# allows access to optional fields of JSON/XML objects that may legitimately be
+# missing depending on the configuration file.
 Set-StrictMode -Version 1.0
 
-# Modulwurzel fuer den Zugriff auf Config\DefaultCleanupRules.json.
+# Module root, used to locate Config\DefaultCleanupRules.json and the manifest.
 $script:FslModuleRoot = $PSScriptRoot
 
-# Ziel der Logdatei des aktuellen Laufs (siehe Start-FslLogFile).
+# Target of the current run's log file (see Start-FslLogFile).
 $script:FslLogFile = $null
 
 $privateFiles = @(Get-ChildItem -Path (Join-Path $PSScriptRoot 'Private') -Filter '*.ps1' -ErrorAction SilentlyContinue)
@@ -18,14 +18,15 @@ foreach ($file in ($privateFiles + $publicFiles)) {
     try {
         . $file.FullName
     } catch {
-        throw "Modulfunktion '$($file.Name)' konnte nicht geladen werden: $($_.Exception.Message)"
+        throw "Failed to load module file '$($file.Name)': $($_.Exception.Message)"
     }
 }
 
-# Nur die Cmdlets des oeffentlichen Vertrags exportieren. Hilfsfunktionen wie
-# Resolve-FslRulePath oder Invoke-FslDiskPartCompact bleiben modulintern.
+# Export only the public contract. Helpers such as Resolve-FslRulePath or
+# Invoke-FslDiskPartCompact stay internal to the module.
 Export-ModuleMember -Function @(
     'Invoke-FslCleanup'
+    'Show-FslCleanupGui'
     'Get-FslContainer'
     'Import-FslRedirection'
     'Import-FslCleanupRule'

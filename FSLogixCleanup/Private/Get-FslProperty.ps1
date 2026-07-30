@@ -1,13 +1,13 @@
 function Get-FslProperty {
     <#
     .SYNOPSIS
-        Liest eine Eigenschaft, die auf dem Objekt fehlen darf.
+        Reads a property that is allowed to be absent from the object.
 
     .DESCRIPTION
-        Regeldateien duerfen optionale Felder weglassen. Ein direkter Zugriff
-        wuerde je nach StrictMode-Einstellung des Aufrufers fehlschlagen oder
-        stillschweigend $null liefern. Diese Funktion macht den Fall explizit
-        und erlaubt einen Standardwert.
+        Rule files may omit optional fields. A direct property access would
+        either fail or silently return $null depending on the caller's
+        StrictMode setting. This function makes the case explicit and allows a
+        default value.
     #>
     [CmdletBinding()]
     param(

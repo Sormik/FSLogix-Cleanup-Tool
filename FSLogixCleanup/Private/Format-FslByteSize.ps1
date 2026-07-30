@@ -1,7 +1,7 @@
 function Format-FslByteSize {
     <#
     .SYNOPSIS
-        Formatiert eine Byte-Angabe menschenlesbar (KB/MB/GB/TB).
+        Formats a byte count in human readable form (KB/MB/GB/TB).
     #>
     [CmdletBinding()]
     [OutputType([string])]

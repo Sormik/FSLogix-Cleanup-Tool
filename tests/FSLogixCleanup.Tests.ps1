@@ -1,21 +1,21 @@
 #Requires -Modules @{ ModuleName = 'Pester'; ModuleVersion = '5.0.0' }
 
 <#
-    Tests fuer die plattformunabhaengige Logik des Moduls: Regelableitung aus
-    der Redirections.xml, Platzhalteraufloesung, Pfadvergleiche und - der
-    wichtigste Teil - das Zusammenspiel von Exclude und Include beim Loeschen.
+    Tests for the platform independent logic of the module: rule derivation
+    from Redirections.xml, wildcard resolution, path comparison and - most
+    importantly - the interplay of Exclude and Include during deletion.
 
-    Mount und Kompaktierung sind nicht abgedeckt: sie erfordern Windows,
-    administrative Rechte und echte VHDX-Dateien. Dafuer existiert
-    tests\Integration.Manual.ps1.
+    Mounting and compaction are not covered here: they need Windows,
+    administrative rights and real VHDX files. See tests/Integration.Manual.ps1
+    for those.
 #>
 
-# Auf Dateiebene definiert (nicht in BeforeAll): so steht die Hilfsfunktion
-# sowohl in der Discovery- als auch in der Run-Phase von Pester 5 bereit.
+# Defined at file level (not inside BeforeAll) so the helper is available in
+# both the discovery and the run phase of Pester 5.
 function New-TestProfile {
     <#
-        Baut ein Profilverzeichnis nach, wie es im gemounteten Container unter
-        \Profile liegt, und liefert ein passendes MountedContainer-Objekt.
+        Recreates a profile directory as it exists under \Profile inside a
+        mounted container and returns a matching MountedContainer object.
     #>
     param([string] $Name = 'profile')
 
@@ -24,16 +24,16 @@ function New-TestProfile {
 
     $files = [ordered]@{
         'NTUSER.DAT'                                               = 'registry'
-        'AppData/Local/Temp/alt.tmp'                               = 'x' * 2048
-        'AppData/Local/Temp/sub/tief.tmp'                          = 'y' * 1024
+        'AppData/Local/Temp/old.tmp'                               = 'x' * 2048
+        'AppData/Local/Temp/sub/deep.tmp'                          = 'y' * 1024
         'AppData/Local/CrashDumps/app.dmp'                         = 'z' * 4096
-        'AppData/Local/MeineAnwendung/daten.bin'                   = 'a' * 512
-        'AppData/Local/MeineAnwendung/config/settings.json'        = '{}'
-        'AppData/Local/MeineAnwendung/config/nested/tief.json'     = '{}'
+        'AppData/Local/MyApplication/data.bin'                     = 'a' * 512
+        'AppData/Local/MyApplication/config/settings.json'         = '{}'
+        'AppData/Local/MyApplication/config/nested/deep.json'      = '{}'
         'AppData/Local/Google/Chrome/User Data/Default/Cache/c1'   = 'c' * 4096
         'AppData/Local/Google/Chrome/User Data/Profile 1/Cache/c2' = 'c' * 2048
-        'AppData/Local/Google/Chrome/User Data/Default/Bookmarks'  = 'wichtig'
-        'Documents/bericht.docx'                                   = 'd' * 1024
+        'AppData/Local/Google/Chrome/User Data/Default/Bookmarks'  = 'important'
+        'Documents/report.docx'                                    = 'd' * 1024
     }
 
     foreach ($relative in $files.Keys) {
@@ -58,7 +58,7 @@ function New-TestProfile {
 }
 
 function Get-TestPath {
-    <# Pfad innerhalb des Testprofils, plattformgerecht zusammengesetzt. #>
+    <# Builds a path inside the test profile using the platform separator. #>
     param($Mount, [string] $Relative)
     Join-Path $Mount.ProfileRoot ($Relative -replace '/', [System.IO.Path]::DirectorySeparatorChar)
 }
@@ -67,7 +67,7 @@ BeforeAll {
     $script:ModuleRoot = Split-Path -Path $PSScriptRoot -Parent
     Import-Module (Join-Path $script:ModuleRoot 'FSLogixCleanup/FSLogixCleanup.psd1') -Force
 
-    # Zugriff auf die modulinternen Hilfsfunktionen fuer die Tests.
+    # Access to the module-internal helpers for testing.
     $script:Module = Get-Module FSLogixCleanup
 }
 
@@ -81,7 +81,7 @@ Describe 'Import-FslRedirection' {
         if (Test-Path -LiteralPath $script:XmlPath) { Remove-Item -LiteralPath $script:XmlPath -Force }
     }
 
-    It 'leitet aus Excludes Remove-Regeln ab' {
+    It 'derives Remove rules from excludes' {
         @'
 <?xml version="1.0" encoding="UTF-8"?>
 <FrxProfileFolderRedirection ExcludeCommonFolders="0">
@@ -102,7 +102,7 @@ Describe 'Import-FslRedirection' {
         $result.Rules[1].Copy | Should -Be 1
     }
 
-    It 'leitet aus Includes Keep-Regeln ab' {
+    It 'derives Keep rules from includes' {
         @'
 <?xml version="1.0" encoding="UTF-8"?>
 <FrxProfileFolderRedirection>
@@ -122,7 +122,7 @@ Describe 'Import-FslRedirection' {
         $keep[0].RelativePath | Should -Be 'AppData\Local\App\config'
     }
 
-    It 'wertet ExcludeCommonFolders als Bitmaske aus' {
+    It 'evaluates ExcludeCommonFolders as a bit mask' {
         # 4 = Documents, 32 = Pictures, 64 = Videos
         @'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -138,7 +138,7 @@ Describe 'Import-FslRedirection' {
         $result.CommonFolders | Should -Be @('Documents', 'Pictures', 'Videos')
     }
 
-    It 'meldet Known Folders standardmaessig nur, statt sie zu loeschen' {
+    It 'only reports known folders by default instead of deleting them' {
         @'
 <?xml version="1.0" encoding="UTF-8"?>
 <FrxProfileFolderRedirection ExcludeCommonFolders="4">
@@ -154,19 +154,19 @@ Describe 'Import-FslRedirection' {
             Should -Be 'Remove'
     }
 
-    It 'wirft bei fehlendem Wurzelelement' {
-        '<?xml version="1.0"?><Falsch />' | Set-Content -LiteralPath $script:XmlPath -Encoding UTF8
+    It 'throws when the root element is missing' {
+        '<?xml version="1.0"?><Wrong />' | Set-Content -LiteralPath $script:XmlPath -Encoding UTF8
         { Import-FslRedirection -Path $script:XmlPath } | Should -Throw '*FrxProfileFolderRedirection*'
     }
 
-    It 'wirft bei nicht vorhandener Datei' {
-        { Import-FslRedirection -Path 'X:\gibtsnicht\Redirections.xml' } | Should -Throw '*nicht gefunden*'
+    It 'throws when the file does not exist' {
+        { Import-FslRedirection -Path 'X:\nowhere\Redirections.xml' } | Should -Throw '*not found*'
     }
 }
 
 Describe 'Import-FslCleanupRule' {
 
-    It 'laedt die mitgelieferten Standardregeln' {
+    It 'loads the bundled default rules' {
         $rulesFile = Join-Path $script:ModuleRoot (Join-Path 'FSLogixCleanup' (Join-Path 'Config' 'DefaultCleanupRules.json'))
         $result = Import-FslCleanupRule -Path $rulesFile
 
@@ -174,7 +174,7 @@ Describe 'Import-FslCleanupRule' {
         $result.Rules | ForEach-Object { $_.RelativePath | Should -Not -BeNullOrEmpty }
     }
 
-    It 'filtert nach Kategorie' {
+    It 'filters by category' {
         $rulesFile = Join-Path $script:ModuleRoot (Join-Path 'FSLogixCleanup' (Join-Path 'Config' 'DefaultCleanupRules.json'))
         $result = Import-FslCleanupRule -Path $rulesFile -Category 'Teams'
 
@@ -182,9 +182,9 @@ Describe 'Import-FslCleanupRule' {
         $result.Rules | ForEach-Object { $_.Category | Should -Be 'Teams' }
     }
 
-    It 'kommt mit fehlenden optionalen Feldern zurecht' {
+    It 'copes with missing optional fields' {
         $file = Join-Path ([System.IO.Path]::GetTempPath()) ('rules_{0}.json' -f [guid]::NewGuid().ToString('N'))
-        '{ "Rules": [ { "Path": "AppData\\Local\\Nur" } ] }' | Set-Content -LiteralPath $file -Encoding UTF8
+        '{ "Rules": [ { "Path": "AppData\\Local\\Only" } ] }' | Set-Content -LiteralPath $file -Encoding UTF8
 
         try {
             $result = Import-FslCleanupRule -Path $file
@@ -199,7 +199,7 @@ Describe 'Import-FslCleanupRule' {
 
 Describe 'ConvertTo-FslWildcardRegex' {
 
-    It 'behandelt * innerhalb einer Pfadkomponente' {
+    It 'keeps * within a single path component' {
         $regex = & $script:Module { ConvertTo-FslWildcardRegex -Pattern 'User Data\*\Cache' }
 
         'User Data\Default\Cache'   | Should -Match $regex
@@ -207,43 +207,43 @@ Describe 'ConvertTo-FslWildcardRegex' {
         'User Data\a\b\Cache'       | Should -Not -Match $regex
     }
 
-    It 'laesst ** Verzeichnisgrenzen ueberschreiten' {
+    It 'lets ** cross directory boundaries' {
         $regex = & $script:Module { ConvertTo-FslWildcardRegex -Pattern 'AppData\**\Cache' }
 
-        'AppData\Local\Cache'         | Should -Match $regex
-        'AppData\Local\Firma\Cache'   | Should -Match $regex
+        'AppData\Local\Cache'       | Should -Match $regex
+        'AppData\Local\Corp\Cache'  | Should -Match $regex
     }
 
-    It 'maskiert Regex-Sonderzeichen im Literalteil' {
+    It 'escapes regex metacharacters in the literal part' {
         $regex = & $script:Module { ConvertTo-FslWildcardRegex -Pattern 'AppData\Local\App (x86)' }
 
         'AppData\Local\App (x86)' | Should -Match $regex
         'AppData\Local\App x86'   | Should -Not -Match $regex
     }
 
-    It 'erkennt Platzhalter' {
+    It 'detects wildcards' {
         & $script:Module { Test-FslContainsWildcard -Pattern 'a\*\b' } | Should -BeTrue
         & $script:Module { Test-FslContainsWildcard -Pattern 'a\b' }   | Should -BeFalse
     }
 }
 
-Describe 'Pfadvergleiche' {
+Describe 'Path comparison' {
 
-    It 'erkennt echte Unterpfade' {
-        & $script:Module { Test-FslPathIsUnder -ChildPath 'C:\Daten\Unter' -ParentPath 'C:\Daten' } | Should -BeTrue
+    It 'recognises genuine subpaths' {
+        & $script:Module { Test-FslPathIsUnder -ChildPath 'C:\Data\Sub' -ParentPath 'C:\Data' } | Should -BeTrue
     }
 
-    It 'faellt nicht auf Praefix-Treffer herein' {
-        & $script:Module { Test-FslPathIsUnder -ChildPath 'C:\Datenbank' -ParentPath 'C:\Daten' } | Should -BeFalse
+    It 'does not fall for prefix matches' {
+        & $script:Module { Test-FslPathIsUnder -ChildPath 'C:\Database' -ParentPath 'C:\Data' } | Should -BeFalse
     }
 
-    It 'unterscheidet Selbstbezug ueber -IncludeSelf' {
-        & $script:Module { Test-FslPathIsUnder -ChildPath 'C:\Daten' -ParentPath 'C:\Daten' } | Should -BeFalse
-        & $script:Module { Test-FslPathIsUnder -ChildPath 'C:\Daten' -ParentPath 'C:\Daten' -IncludeSelf } | Should -BeTrue
+    It 'distinguishes self-reference via -IncludeSelf' {
+        & $script:Module { Test-FslPathIsUnder -ChildPath 'C:\Data' -ParentPath 'C:\Data' } | Should -BeFalse
+        & $script:Module { Test-FslPathIsUnder -ChildPath 'C:\Data' -ParentPath 'C:\Data' -IncludeSelf } | Should -BeTrue
     }
 
-    It 'formatiert Byte-Angaben lesbar' {
-        # Das Dezimaltrennzeichen haengt vom Gebietsschema ab, daher -Match.
+    It 'formats byte sizes readably' {
+        # The decimal separator depends on the locale, hence -Match.
         & $script:Module { Format-FslByteSize -Bytes 512 }        | Should -Be '512 B'
         & $script:Module { Format-FslByteSize -Bytes 1536 }       | Should -Match '^1[.,]5 KB$'
         & $script:Module { Format-FslByteSize -Bytes 1073741824 } | Should -Match '^1([.,]0+)? GB$'
@@ -263,7 +263,7 @@ Describe 'Clear-FslContainer' {
         }
     }
 
-    It 'loescht einen ausgeschlossenen Ordner vollstaendig' {
+    It 'deletes an excluded folder completely' {
         $rules = @([PSCustomObject]@{ RelativePath = 'AppData\Local\CrashDumps'; Action = 'Remove'; Source = 'Exclude' })
 
         $result = Clear-FslContainer -MountedContainer $script:Mount -Rule $rules -Confirm:$false
@@ -273,21 +273,21 @@ Describe 'Clear-FslContainer' {
         $result.FilesDeleted | Should -Be 1
     }
 
-    It 'schuetzt Include-Pfade innerhalb eines Exclude-Baums' {
+    It 'protects include paths inside an exclude tree' {
         $rules = @(
-            [PSCustomObject]@{ RelativePath = 'AppData\Local\MeineAnwendung';        Action = 'Remove'; Source = 'Exclude' }
-            [PSCustomObject]@{ RelativePath = 'AppData\Local\MeineAnwendung\config'; Action = 'Keep';   Source = 'Include' }
+            [PSCustomObject]@{ RelativePath = 'AppData\Local\MyApplication';        Action = 'Remove'; Source = 'Exclude' }
+            [PSCustomObject]@{ RelativePath = 'AppData\Local\MyApplication\config'; Action = 'Keep';   Source = 'Include' }
         )
 
         $null = Clear-FslContainer -MountedContainer $script:Mount -Rule $rules -Confirm:$false
 
-        $appRoot = Get-TestPath $script:Mount 'AppData/Local/MeineAnwendung'
-        Join-Path $appRoot 'daten.bin'              | Should -Not -Exist
-        Join-Path $appRoot (Join-Path 'config' 'settings.json')   | Should -Exist
-        Join-Path $appRoot (Join-Path 'config' (Join-Path 'nested' 'tief.json')) | Should -Exist
+        $appRoot = Get-TestPath $script:Mount 'AppData/Local/MyApplication'
+        Join-Path $appRoot 'data.bin'                                          | Should -Not -Exist
+        Join-Path $appRoot (Join-Path 'config' 'settings.json')                | Should -Exist
+        Join-Path $appRoot (Join-Path 'config' (Join-Path 'nested' 'deep.json')) | Should -Exist
     }
 
-    It 'schuetzt NTUSER.DAT auch gegen eine explizite Loeschregel' {
+    It 'protects NTUSER.DAT even against an explicit delete rule' {
         $rules = @([PSCustomObject]@{ RelativePath = 'NTUSER.DAT'; Action = 'Remove'; Source = 'Exclude' })
 
         $null = Clear-FslContainer -MountedContainer $script:Mount -Rule $rules -Confirm:$false
@@ -295,7 +295,7 @@ Describe 'Clear-FslContainer' {
         Get-TestPath $script:Mount 'NTUSER.DAT' | Should -Exist
     }
 
-    It 'loescht den Profilstamm niemals' {
+    It 'never deletes the profile root' {
         $rules = @([PSCustomObject]@{ RelativePath = '.'; Action = 'Remove'; Source = 'Exclude' })
 
         $null = Clear-FslContainer -MountedContainer $script:Mount -Rule $rules -Confirm:$false
@@ -304,15 +304,15 @@ Describe 'Clear-FslContainer' {
         Get-TestPath $script:Mount 'NTUSER.DAT' | Should -Exist
     }
 
-    It 'verwirft Regeln, die aus dem Profilstamm ausbrechen' {
-        $rules = @([PSCustomObject]@{ RelativePath = '..\..\ausserhalb'; Action = 'Remove'; Source = 'Exclude' })
+    It 'discards rules that escape the profile root' {
+        $rules = @([PSCustomObject]@{ RelativePath = '..\..\outside'; Action = 'Remove'; Source = 'Exclude' })
 
         $result = Clear-FslContainer -MountedContainer $script:Mount -Rule $rules -Confirm:$false -WarningAction SilentlyContinue
 
         $result.BytesFreed | Should -Be 0
     }
 
-    It 'loest Platzhalter ueber mehrere Chrome-Profile auf' {
+    It 'resolves wildcards across multiple Chrome profiles' {
         $rules = @([PSCustomObject]@{
             RelativePath = 'AppData\Local\Google\Chrome\User Data\*\Cache'
             Action       = 'Remove'
@@ -322,13 +322,13 @@ Describe 'Clear-FslContainer' {
         $result = Clear-FslContainer -MountedContainer $script:Mount -Rule $rules -Confirm:$false
 
         $userData = Get-TestPath $script:Mount 'AppData/Local/Google/Chrome/User Data'
-        Join-Path $userData (Join-Path 'Default' 'Cache')    | Should -Not -Exist
-        Join-Path $userData (Join-Path 'Profile 1' 'Cache')  | Should -Not -Exist
+        Join-Path $userData (Join-Path 'Default' 'Cache')     | Should -Not -Exist
+        Join-Path $userData (Join-Path 'Profile 1' 'Cache')   | Should -Not -Exist
         Join-Path $userData (Join-Path 'Default' 'Bookmarks') | Should -Exist
         $result.BytesFreed | Should -Be 6144
     }
 
-    It 'behaelt bei ContentOnly den Ordner selbst' {
+    It 'keeps the folder itself with ContentOnly' {
         $rules = @([PSCustomObject]@{
             RelativePath = 'AppData\Local\Temp'
             Action       = 'Remove'
@@ -343,7 +343,7 @@ Describe 'Clear-FslContainer' {
         (Get-ChildItem -LiteralPath $temp -Recurse -Force).Count | Should -Be 0
     }
 
-    It 'loescht im ReportOnly-Modus nichts, meldet aber das Potenzial' {
+    It 'deletes nothing in report mode but reports the potential' {
         $rules = @([PSCustomObject]@{ RelativePath = 'AppData\Local\CrashDumps'; Action = 'Remove'; Source = 'Exclude' })
 
         $result = Clear-FslContainer -MountedContainer $script:Mount -Rule $rules -ReportOnly
@@ -353,9 +353,9 @@ Describe 'Clear-FslContainer' {
         $result.Details[0].Action | Should -Be 'WouldRemove'
     }
 
-    It 'respektiert -MinimumFileAgeDays' {
+    It 'honours -MinimumFileAgeDays' {
         $temp = Get-TestPath $script:Mount 'AppData/Local/Temp'
-        $oldFile = Join-Path $temp 'alt.tmp'
+        $oldFile = Join-Path $temp 'old.tmp'
         (Get-Item -LiteralPath $oldFile).LastWriteTime = (Get-Date).AddDays(-30)
 
         $rules = @([PSCustomObject]@{
@@ -367,28 +367,155 @@ Describe 'Clear-FslContainer' {
 
         $null = Clear-FslContainer -MountedContainer $script:Mount -Rule $rules -MinimumFileAgeDays 7 -Confirm:$false
 
-        $oldFile                        | Should -Not -Exist
-        Join-Path $temp (Join-Path 'sub' 'tief.tmp')  | Should -Exist -Because 'die Datei ist frisch'
+        $oldFile                                      | Should -Not -Exist
+        Join-Path $temp (Join-Path 'sub' 'deep.tmp')  | Should -Exist -Because 'the file is recent'
     }
 
-    It 'vermisst Report-Regeln, ohne sie zu loeschen' {
+    It 'measures Report rules without deleting them' {
         $rules = @([PSCustomObject]@{ RelativePath = 'Documents'; Action = 'Report'; Source = 'CommonFolder' })
 
         $result = Clear-FslContainer -MountedContainer $script:Mount -Rule $rules -Confirm:$false
 
-        Get-TestPath $script:Mount 'Documents/bericht.docx' | Should -Exist
+        Get-TestPath $script:Mount 'Documents/report.docx' | Should -Exist
         $result.BytesFreed | Should -Be 0
         $result.Details[0].Action | Should -Be 'Reported'
         $result.Details[0].Bytes  | Should -Be 1024
     }
 
-    It 'verweigert die Bereinigung auf einem schreibgeschuetzten Mount' {
+    It 'refuses to clean a read-only mount' {
         $readOnlyMount = $script:Mount.PSObject.Copy()
         $readOnlyMount.ReadOnly = $true
         $rules = @([PSCustomObject]@{ RelativePath = 'AppData\Local\Temp'; Action = 'Remove'; Source = 'Exclude' })
 
         { Clear-FslContainer -MountedContainer $readOnlyMount -Rule $rules -Confirm:$false } |
-            Should -Throw '*schreibgeschuetzt*'
+            Should -Throw '*read-only*'
+    }
+
+    It 'deletes nothing with -WhatIf' {
+        $rules = @([PSCustomObject]@{ RelativePath = 'AppData\Local\CrashDumps'; Action = 'Remove'; Source = 'Exclude' })
+
+        $null = Clear-FslContainer -MountedContainer $script:Mount -Rule $rules -Confirm:$false -WhatIf
+
+        Get-TestPath $script:Mount 'AppData/Local/CrashDumps/app.dmp' | Should -Exist
+    }
+}
+
+Describe 'Compaction passes' {
+
+    <#
+        Verifies the -CompactPassCount loop without touching a real VHDX.
+        Optimize-FslContainer and Assert-FslPrerequisite are replaced inside the
+        module scope; the module is re-imported afterwards to restore them.
+
+        Note: 'Set-Item Function:\...' rather than 'function ... { }' - the
+        latter would define the function in the child scope of the script block
+        and vanish immediately.
+    #>
+
+    BeforeAll {
+        $script:PassShare = Join-Path ([System.IO.Path]::GetTempPath()) ('fslpass_{0}' -f [guid]::NewGuid().ToString('N').Substring(0, 8))
+        $userDirectory = Join-Path $script:PassShare 'S-1-5-21-1-2-3-1001_jdoe'
+        $null = New-Item -Path $userDirectory -ItemType Directory -Force
+
+        $script:PassContainer = Join-Path $userDirectory 'Profile_jdoe.vhdx'
+        Set-Content -LiteralPath $script:PassContainer -Value ('x' * 4096) -NoNewline
+
+        & $script:Module { Set-Item -Path Function:\Assert-FslPrerequisite -Value { } }
+    }
+
+    AfterAll {
+        if (Test-Path -LiteralPath $script:PassShare) {
+            Remove-Item -LiteralPath $script:PassShare -Recurse -Force -ErrorAction SilentlyContinue
+        }
+        Remove-Variable -Name FslPassLog -Scope Global -ErrorAction SilentlyContinue
+
+        # Restore the genuine module functions.
+        Import-Module (Join-Path $script:ModuleRoot 'FSLogixCleanup/FSLogixCleanup.psd1') -Force
+    }
+
+    BeforeEach {
+        $global:FslPassLog = [System.Collections.ArrayList]::new()
+
+        # Stub that reclaims space on the first two passes and nothing after.
+        & $script:Module {
+            Set-Item -Path Function:\Optimize-FslContainer -Value {
+                [CmdletBinding(SupportsShouldProcess)]
+                param($Path, $Mode, $Method, $MinimumSavingMB, $UnlockTimeoutSeconds)
+
+                $null = $global:FslPassLog.Add($Mode)
+                $saved = if ($global:FslPassLog.Count -le 2) { 1MB } else { 0L }
+
+                [PSCustomObject]@{
+                    Path = $Path; Mode = $Mode; Method = 'Stub'
+                    SizeBeforeBytes = 100; SizeAfterBytes = 90
+                    SavedBytes = $saved; SavedFriendly = 'stub'; SavedPercent = 1.0
+                    Success = $true; Skipped = $false; Error = $null; DurationSeconds = 0.1
+                }
+            }
+        }
+    }
+
+    It 'runs two passes by default' {
+        $result = Invoke-FslCleanup -Path $script:PassContainer -SkipCleanup -Confirm:$false `
+                    -InformationAction SilentlyContinue -WarningAction SilentlyContinue
+
+        $global:FslPassLog.Count | Should -Be 2
+        $result.CompactionPasses | Should -Be 2
+        $result.CompactionMethod | Should -Be 'Stub'
+    }
+
+    It 'honours -CompactPassCount 1' {
+        $null = Invoke-FslCleanup -Path $script:PassContainer -SkipCleanup -CompactPassCount 1 -Confirm:$false `
+                    -InformationAction SilentlyContinue -WarningAction SilentlyContinue
+
+        $global:FslPassLog.Count | Should -Be 1
+    }
+
+    It 'stops early once a pass reclaims nothing' {
+        $result = Invoke-FslCleanup -Path $script:PassContainer -SkipCleanup -CompactPassCount 5 -Confirm:$false `
+                    -InformationAction SilentlyContinue -WarningAction SilentlyContinue
+
+        # Passes 1 and 2 reclaim space, pass 3 does not and ends the loop.
+        $global:FslPassLog.Count | Should -Be 3
+        $result.CompactionPasses | Should -Be 3
+    }
+
+    It 'passes the compaction mode to every pass' {
+        $null = Invoke-FslCleanup -Path $script:PassContainer -SkipCleanup -CompactMode Quick -CompactPassCount 2 `
+                    -Confirm:$false -InformationAction SilentlyContinue -WarningAction SilentlyContinue
+
+        ($global:FslPassLog -join ',') | Should -Be 'Quick,Quick'
+    }
+
+    It 'aborts the loop when a pass fails' {
+        & $script:Module {
+            Set-Item -Path Function:\Optimize-FslContainer -Value {
+                [CmdletBinding(SupportsShouldProcess)]
+                param($Path, $Mode, $Method, $MinimumSavingMB, $UnlockTimeoutSeconds)
+
+                $null = $global:FslPassLog.Add($Mode)
+                [PSCustomObject]@{
+                    Path = $Path; Mode = $Mode; Method = 'Stub'
+                    SizeBeforeBytes = 100; SizeAfterBytes = 100
+                    SavedBytes = 0L; SavedFriendly = '0 B'; SavedPercent = 0.0
+                    Success = $false; Skipped = $false; Error = 'simulated failure'; DurationSeconds = 0.1
+                }
+            }
+        }
+
+        $result = Invoke-FslCleanup -Path $script:PassContainer -SkipCleanup -CompactPassCount 4 -Confirm:$false `
+                    -InformationAction SilentlyContinue -WarningAction SilentlyContinue -ErrorAction SilentlyContinue
+
+        $global:FslPassLog.Count | Should -Be 1
+        $result.Error | Should -Be 'simulated failure'
+        $result.Status | Should -Be 'CompletedWithErrors'
+    }
+
+    It 'runs no pass at all with -SkipCompact' {
+        $null = Invoke-FslCleanup -Path $script:PassContainer -IncludeDefaultRules -SkipCompact -Confirm:$false `
+                    -InformationAction SilentlyContinue -WarningAction SilentlyContinue -ErrorAction SilentlyContinue
+
+        $global:FslPassLog.Count | Should -Be 0
     }
 }
 
@@ -401,7 +528,7 @@ Describe 'Get-FslContainer' {
 
         Set-Content -LiteralPath (Join-Path $userDirectory 'Profile_jdoe.vhdx') -Value ('x' * 4096) -NoNewline
         Set-Content -LiteralPath (Join-Path $userDirectory 'ODFC_jdoe.vhdx')    -Value ('y' * 2048) -NoNewline
-        Set-Content -LiteralPath (Join-Path $userDirectory 'notizen.txt')       -Value 'kein Container'
+        Set-Content -LiteralPath (Join-Path $userDirectory 'notes.txt')         -Value 'not a container'
     }
 
     AfterAll {
@@ -410,26 +537,26 @@ Describe 'Get-FslContainer' {
         }
     }
 
-    It 'findet beide Containertypen' {
+    It 'finds both container types' {
         $containers = @(Get-FslContainer -Path $script:ShareRoot)
         $containers.Count | Should -Be 2
     }
 
-    It 'filtert nach Containertyp' {
+    It 'filters by container type' {
         $containers = @(Get-FslContainer -Path $script:ShareRoot -ContainerType Profile)
         $containers.Count | Should -Be 1
         $containers[0].ContainerType | Should -Be 'Profile'
     }
 
-    It 'leitet den Benutzernamen aus dem Dateinamen ab' {
+    It 'derives the user name from the file name' {
         (Get-FslContainer -Path $script:ShareRoot -ContainerType Profile).UserName | Should -Be 'jdoe'
     }
 
-    It 'ignoriert Dateien ohne VHD/VHDX-Endung' {
-        @(Get-FslContainer -Path $script:ShareRoot).Name | Should -Not -Contain 'notizen.txt'
+    It 'ignores files without a VHD/VHDX extension' {
+        @(Get-FslContainer -Path $script:ShareRoot).Name | Should -Not -Contain 'notes.txt'
     }
 
-    It 'beachtet -MinimumSizeMB' {
+    It 'honours -MinimumSizeMB' {
         @(Get-FslContainer -Path $script:ShareRoot -MinimumSizeMB 1).Count | Should -Be 0
     }
 }

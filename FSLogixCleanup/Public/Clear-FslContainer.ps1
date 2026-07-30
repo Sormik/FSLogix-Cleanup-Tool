@@ -1,53 +1,54 @@
 function Clear-FslContainer {
     <#
     .SYNOPSIS
-        Wendet Bereinigungsregeln auf einen eingebundenen FSLogix Container an.
+        Applies cleanup rules to a mounted FSLogix container.
 
     .DESCRIPTION
-        Verarbeitet die aus Redirections.xml und optionalen JSON-Regeln
-        abgeleiteten Regeln gegen den Profilstamm des Containers.
+        Processes the rules derived from Redirections.xml and optional JSON
+        rule files against the container's profile root.
 
-        Regelsemantik:
-          Action = 'Remove'  Pfad wird geloescht
-          Action = 'Keep'    Pfad wird geschuetzt und gewinnt gegen jede
-                             uebergeordnete Remove-Regel (Include > Exclude)
-          Action = 'Report'  Pfad wird nur vermessen und berichtet
+        Rule semantics:
+          Action = 'Remove'  the path is deleted
+          Action = 'Keep'    the path is protected and wins against any parent
+                             Remove rule (Include > Exclude)
+          Action = 'Report'  the path is only measured and reported
 
-        Schutzmechanismen:
-          - Eine feste Sperrliste (Registry-Hives, FSLogix-Metadaten) kann
-            niemals geloescht werden, auch nicht durch eine eigene Regel.
-          - Der Profilstamm selbst wird nie geloescht.
-          - Reparse Points werden als Link entfernt, nie rekursiv verfolgt,
-            damit keine Daten ausserhalb des Containers betroffen sind.
-          - Bei -MinimumFileAgeDays wird dateiweise statt baumweise geloescht.
+        Safety mechanisms:
+          - A hard-coded protection list (registry hives, FSLogix metadata) can
+            never be deleted, not even by an explicit rule.
+          - The profile root itself is never deleted.
+          - Reparse points are removed as a link, never traversed, so no data
+            outside the container is ever touched.
+          - With -MinimumFileAgeDays deletion happens file by file instead of
+            tree by tree.
 
     .PARAMETER MountedContainer
-        Ergebnisobjekt von Mount-FslContainer.
+        Result object from Mount-FslContainer.
 
     .PARAMETER Rule
-        Regelobjekte mit RelativePath und Action.
+        Rule objects carrying RelativePath and Action.
 
     .PARAMETER MinimumFileAgeDays
-        Nur Dateien loeschen, deren letzte Aenderung mindestens N Tage
-        zurueckliegt. 0 = keine Altersbeschraenkung.
+        Only delete files whose last write time is at least N days ago.
+        0 = no age restriction.
 
     .PARAMETER EmptyRecycleBin
-        Leert zusaetzlich den Papierkorb innerhalb des Containers.
+        Also empty the recycle bin inside the container.
 
     .PARAMETER SkipSizeCalculation
-        Verzichtet auf die Vorab-Vermessung. Deutlich schneller, aber der
-        Report enthaelt dann keine belastbaren Byte-Angaben je Regel.
+        Skip the up-front measurement. Considerably faster, but the report will
+        not contain meaningful per-rule byte figures.
 
     .PARAMETER ReportOnly
-        Vermisst alle Regelziele, loescht aber nichts. Funktioniert auch auf
-        einem schreibgeschuetzt eingebundenen Container und ist der empfohlene
-        Weg, um vor dem ersten scharfen Lauf das Einsparpotenzial zu ermitteln.
+        Measure every rule target but delete nothing. Works on a read-only
+        mount and is the recommended way to determine the savings potential
+        before the first real run.
 
     .EXAMPLE
         Clear-FslContainer -MountedContainer $mount -Rule $ruleSet.Rules -ReportOnly
 
     .OUTPUTS
-        PSCustomObject vom Typ FSLogix.CleanupResult.
+        PSCustomObject of type FSLogix.CleanupResult.
     #>
     [CmdletBinding(SupportsShouldProcess, ConfirmImpact = 'High')]
     [OutputType([PSCustomObject])]
@@ -74,8 +75,8 @@ function Clear-FslContainer {
     )
 
     begin {
-        # Diese Pfade tragen die Profilidentitaet. Ihr Verlust macht den
-        # Container unbrauchbar - deshalb sind sie hart gesperrt.
+        # These paths carry the profile identity. Losing them makes the
+        # container unusable, so they are hard-protected.
         $protectedRelativePaths = @(
             'NTUSER.DAT'
             'NTUSER.DAT.LOG1'
@@ -92,18 +93,18 @@ function Clear-FslContainer {
         $profileRoot = $MountedContainer.ProfileRoot
 
         if ($MountedContainer.ReadOnly -and -not $ReportOnly) {
-            throw "Container '$containerName' ist schreibgeschuetzt eingebunden - Bereinigung nur mit -ReportOnly moeglich."
+            throw "Container '$containerName' is mounted read-only - cleanup is only possible with -ReportOnly."
         }
         if (-not (Test-Path -LiteralPath $profileRoot)) {
-            throw "Profilstamm '$profileRoot' existiert nicht."
+            throw "Profile root '$profileRoot' does not exist."
         }
-        if (-not $ReportOnly -and -not $PSCmdlet.ShouldProcess($MountedContainer.Path, 'Profilinhalte gemaess Regelwerk loeschen')) {
+        if (-not $ReportOnly -and -not $PSCmdlet.ShouldProcess($MountedContainer.Path, 'Delete profile content according to rule set')) {
             return
         }
 
         $ageThreshold = if ($MinimumFileAgeDays -gt 0) { (Get-Date).AddDays(-$MinimumFileAgeDays) } else { $null }
 
-        # --- Keep-Regeln zu absoluten Pfaden aufloesen ---------------------
+        # --- Resolve Keep rules to absolute paths --------------------------
         $keepPaths = [System.Collections.Generic.List[string]]::new()
         foreach ($protected in $protectedRelativePaths) {
             $keepPaths.Add((Join-Path -Path $profileRoot -ChildPath $protected))
@@ -119,25 +120,25 @@ function Clear-FslContainer {
         $totalFiles = [long]0
         $failures = 0
 
-        # --- Remove-/Report-Regeln abarbeiten ------------------------------
+        # --- Process Remove/Report rules -----------------------------------
         foreach ($currentRule in @($Rule | Where-Object { $_.Action -in 'Remove', 'Report' })) {
             $resolvedPaths = @(Resolve-FslRulePath -ProfileRoot $profileRoot -Pattern $currentRule.RelativePath)
 
             if ($resolvedPaths.Count -eq 0) {
-                Write-FslLog -Message ("Regel ohne Treffer: '{0}'" -f $currentRule.RelativePath) -Level Debug -Container $containerName
+                Write-FslLog -Message ("Rule matched nothing: '{0}'" -f $currentRule.RelativePath) -Level Debug -Container $containerName
                 continue
             }
 
             foreach ($target in $resolvedPaths) {
-                # Der Profilstamm selbst darf unter keinen Umstaenden fallen.
+                # The profile root itself must never be removed.
                 if ([string]::Equals($target.TrimEnd('\'), $profileRoot.TrimEnd('\'), [StringComparison]::OrdinalIgnoreCase)) {
-                    Write-FslLog -Message ("Regel '{0}' zeigt auf den Profilstamm und wird ignoriert." -f $currentRule.RelativePath) -Level Warning -Container $containerName
+                    Write-FslLog -Message ("Rule '{0}' points at the profile root and is ignored." -f $currentRule.RelativePath) -Level Warning -Container $containerName
                     continue
                 }
 
-                # Ein geschuetzter Pfad kann selbst Ziel sein - dann Regel verwerfen.
+                # A protected path may itself be the target - drop the rule.
                 if ($keepPaths | Where-Object { Test-FslPathIsUnder -ChildPath $target -ParentPath $_ -IncludeSelf }) {
-                    Write-FslLog -Message ("Regel '{0}' uebersprungen: Ziel ist geschuetzt." -f $currentRule.RelativePath) -Level Verbose -Container $containerName
+                    Write-FslLog -Message ("Rule '{0}' skipped: target is protected." -f $currentRule.RelativePath) -Level Verbose -Container $containerName
                     continue
                 }
 
@@ -154,8 +155,8 @@ function Clear-FslContainer {
                     $measured = Measure-FslDirectorySize -Path $target
                     $label = if ($currentRule.Action -eq 'Report') { 'Reported' } else { 'WouldRemove' }
 
-                    # Im Report-Modus zaehlt das Potenzial als "freigebbar" mit,
-                    # damit die Zusammenfassung dieselbe Aussagekraft hat.
+                    # In report mode the potential counts as "reclaimable" so
+                    # the summary carries the same meaning as a real run.
                     if ($ReportOnly -and $currentRule.Action -eq 'Remove') {
                         $totalBytes += $measured.Bytes
                         $totalFiles += $measured.FileCount
@@ -181,12 +182,12 @@ function Clear-FslContainer {
                     -Bytes $outcome.Bytes -FileCount $outcome.FileCount -Action 'Removed' -Success $outcome.Success -ErrorMessage $outcome.Error))
 
                 Write-FslLog -Level Verbose -Container $containerName -Message (
-                    "Regel '{0}': {1} in {2} Dateien freigegeben." -f
+                    "Rule '{0}': freed {1} across {2} files." -f
                         $currentRule.RelativePath, (Format-FslByteSize $outcome.Bytes), $outcome.FileCount)
             }
         }
 
-        # --- Papierkorb im Container ---------------------------------------
+        # --- Recycle bin inside the container -------------------------------
         if ($EmptyRecycleBin) {
             $recycleBin = Join-Path -Path $MountedContainer.MountPath -ChildPath '$Recycle.Bin'
             if (Test-Path -LiteralPath $recycleBin) {
@@ -216,20 +217,20 @@ function Clear-FslContainer {
                     Error        = $outcome.Error
                 })
 
-                Write-FslLog -Message ("Papierkorb geleert: {0}" -f (Format-FslByteSize $outcome.Bytes)) -Level Verbose -Container $containerName
+                Write-FslLog -Message ("Recycle bin emptied: {0}" -f (Format-FslByteSize $outcome.Bytes)) -Level Verbose -Container $containerName
             }
         }
 
         [PSCustomObject]@{
-            PSTypeName       = 'FSLogix.CleanupResult'
-            ContainerPath    = $MountedContainer.Path
-            ProfileRoot      = $profileRoot
-            BytesFreed       = $totalBytes
+            PSTypeName         = 'FSLogix.CleanupResult'
+            ContainerPath      = $MountedContainer.Path
+            ProfileRoot        = $profileRoot
+            BytesFreed         = $totalBytes
             BytesFreedFriendly = Format-FslByteSize $totalBytes
-            FilesDeleted     = $totalFiles
-            RulesApplied     = $details.Count
-            Failures         = $failures
-            Details          = $details.ToArray()
+            FilesDeleted       = $totalFiles
+            RulesApplied       = $details.Count
+            Failures           = $failures
+            Details            = $details.ToArray()
         }
     }
 }
@@ -237,7 +238,7 @@ function Clear-FslContainer {
 function New-FslCleanupDetail {
     <#
     .SYNOPSIS
-        Erzeugt einen einheitlichen Detaileintrag fuer den Bereinigungsreport.
+        Builds a uniform detail entry for the cleanup report.
     #>
     [CmdletBinding()]
     param(
@@ -268,17 +269,16 @@ function New-FslCleanupDetail {
 function Resolve-FslRulePath {
     <#
     .SYNOPSIS
-        Loest einen relativen Regelpfad (optional mit Platzhaltern) zu real
-        vorhandenen absoluten Pfaden auf.
+        Resolves a relative rule path (optionally containing wildcards) to
+        absolute paths that actually exist.
 
     .DESCRIPTION
-        Ohne Platzhalter wird direkt geprueft, ob der Pfad existiert - das ist
-        der Regelfall und vermeidet teure Verzeichnisdurchlaeufe. Mit
-        Platzhaltern werden die Pfadsegmente schrittweise expandiert; '**'
-        ueberschreitet dabei Verzeichnisgrenzen.
+        Without wildcards the path is checked directly - that is the common
+        case and avoids expensive directory walks. With wildcards the path
+        segments are expanded step by step; '**' crosses directory boundaries.
 
-        Ein Ausbruch aus dem Profilstamm (z.B. durch '..' in der XML) wird
-        abgefangen und die Regel verworfen.
+        An attempt to escape the profile root (e.g. via '..' in the XML) is
+        caught and the rule is discarded.
     #>
     [CmdletBinding()]
     [OutputType([string])]
@@ -293,14 +293,14 @@ function Resolve-FslRulePath {
 
     if ([string]::IsNullOrWhiteSpace($Pattern)) { return }
 
-    # Regelpfade werden in der XML/JSON immer mit '\' notiert, unabhaengig von
-    # der Plattform. Segmentweise zusammensetzen statt den Rohstring anzuhaengen -
-    # nur so bleibt das Trennzeichen konsistent und '..' faellt sofort auf.
+    # Rule paths are always written with '\' in XML/JSON regardless of
+    # platform. Build them up segment by segment instead of appending the raw
+    # string - only that keeps the separator consistent and makes '..' visible.
     $segments = @($Pattern.Replace('/', '\').Trim('\') -split '\\' | Where-Object { $_ -ne '' -and $_ -ne '.' })
     if ($segments.Count -eq 0) { return }
 
     if ($segments -contains '..') {
-        Write-FslLog -Message ("Regelpfad '{0}' enthaelt '..' und wird verworfen." -f $Pattern) -Level Warning
+        Write-FslLog -Message ("Rule path '{0}' contains '..' and is discarded." -f $Pattern) -Level Warning
         return
     }
 
@@ -311,7 +311,7 @@ function Resolve-FslRulePath {
         }
 
         if (-not (Test-FslPathIsUnder -ChildPath $fullPath -ParentPath $ProfileRoot)) {
-            Write-FslLog -Message ("Regelpfad '{0}' verlaesst den Profilstamm und wird verworfen." -f $Pattern) -Level Warning
+            Write-FslLog -Message ("Rule path '{0}' escapes the profile root and is discarded." -f $Pattern) -Level Warning
             return
         }
 
@@ -319,7 +319,7 @@ function Resolve-FslRulePath {
         return
     }
 
-    # --- Wildcard-Expansion --------------------------------------------
+    # --- Wildcard expansion --------------------------------------------
     $current = @($ProfileRoot)
 
     foreach ($segment in $segments) {
@@ -327,14 +327,14 @@ function Resolve-FslRulePath {
 
         foreach ($base in $current) {
             if ($segment -eq '**') {
-                # Globstar: aktueller Ordner plus alle Nachfahren.
+                # Globstar: the current folder plus all descendants.
                 $next.Add($base)
                 try {
                     foreach ($descendant in [System.IO.Directory]::EnumerateDirectories((Get-FslLongPath $base), '*', [System.IO.SearchOption]::AllDirectories)) {
                         $next.Add((Get-FslNormalPath $descendant))
                     }
                 } catch {
-                    Write-FslLog -Message ("Globstar-Expansion unvollstaendig unter '{0}'." -f $base) -Level Debug
+                    Write-FslLog -Message ("Globstar expansion incomplete below '{0}'." -f $base) -Level Debug
                 }
                 continue
             }
@@ -350,7 +350,7 @@ function Resolve-FslRulePath {
                     $next.Add((Get-FslNormalPath $entry))
                 }
             } catch {
-                Write-FslLog -Message ("Platzhalter-Expansion fehlgeschlagen unter '{0}': {1}" -f $base, $_.Exception.Message) -Level Debug
+                Write-FslLog -Message ("Wildcard expansion failed below '{0}': {1}" -f $base, $_.Exception.Message) -Level Debug
             }
         }
 
@@ -364,16 +364,16 @@ function Resolve-FslRulePath {
 function Remove-FslRuleTarget {
     <#
     .SYNOPSIS
-        Loescht ein Regelziel unter Beruecksichtigung von Schutzpfaden und Alter.
+        Deletes a rule target honouring protected paths and file age.
 
     .DESCRIPTION
-        Waehlt zwischen drei Strategien:
-          1. Ganzer Baum - wenn kein Schutzpfad darin liegt, kein Altersfilter
-             gesetzt ist und der Ordner selbst entfallen darf. Schnellster Weg.
-          2. Nur Inhalt  - wie 1., aber der Ordner selbst bleibt bestehen
-             (z.B. AppData\Local\Temp, das Anwendungen erwarten).
-          3. Rekursiv    - sobald Schutzpfade oder ein Altersfilter im Spiel
-             sind, wird Element fuer Element entschieden.
+        Chooses between three strategies:
+          1. Whole tree  - when no protected path lies inside, no age filter is
+             set and the folder itself may go. Fastest path.
+          2. Content only - like 1., but the folder itself stays (e.g.
+             AppData\Local\Temp, which applications expect to exist).
+          3. Recursive   - as soon as protected paths or an age filter are
+             involved, every item is decided individually.
     #>
     [CmdletBinding(SupportsShouldProcess, ConfirmImpact = 'Low')]
     param(
@@ -403,7 +403,7 @@ function Remove-FslRuleTarget {
     $relevantKeepPaths = @($KeepPaths | Where-Object { Test-FslPathIsUnder -ChildPath $_ -ParentPath $Target -IncludeSelf })
     $needsWalk = ($relevantKeepPaths.Count -gt 0) -or ($null -ne $AgeThreshold)
 
-    # Einzeldatei oder Reparse Point: immer als Ganzes behandeln.
+    # Single file or reparse point: always handled as a whole.
     if ($item -is [System.IO.FileInfo] -or (Test-FslIsReparsePoint -Item $item)) {
         if ($null -ne $AgeThreshold -and $item.LastWriteTime -gt $AgeThreshold) {
             return [PSCustomObject]@{ Success = $true; Bytes = 0L; FileCount = 0L; Error = $null }
@@ -427,7 +427,7 @@ function Remove-FslRuleTarget {
         }
     }
 
-    # Rekursiver bzw. inhaltsbezogener Weg.
+    # Recursive / content-only path.
     $bytes = [long]0
     $files = [long]0
     $success = $true
@@ -441,12 +441,12 @@ function Remove-FslRuleTarget {
     }
 
     foreach ($child in $children) {
-        # Schutzpfad selbst -> unangetastet lassen.
+        # The protected path itself -> leave untouched.
         if ($KeepPaths | Where-Object { [string]::Equals($_.TrimEnd('\'), $child.TrimEnd('\'), [StringComparison]::OrdinalIgnoreCase) }) {
             continue
         }
 
-        # Schutzpfad liegt darunter -> weiter absteigen statt komplett loeschen.
+        # A protected path lies below -> descend instead of deleting wholesale.
         if ($KeepPaths | Where-Object { Test-FslPathIsUnder -ChildPath $_ -ParentPath $child }) {
             $nested = Remove-FslRuleTarget -Target $child -KeepPaths $KeepPaths -AgeThreshold $AgeThreshold `
                 -ContentOnly $false -SkipSizeCalculation:$SkipSizeCalculation
@@ -463,7 +463,7 @@ function Remove-FslRuleTarget {
             if ($childInfo -is [System.IO.FileInfo]) {
                 if ($childInfo.LastWriteTime -gt $AgeThreshold) { continue }
             } elseif (-not (Test-FslIsReparsePoint -Item $childInfo)) {
-                # Verzeichnisse: absteigen, damit junge Dateien erhalten bleiben.
+                # Directories: descend so that recent files survive.
                 $nested = Remove-FslRuleTarget -Target $child -KeepPaths $KeepPaths -AgeThreshold $AgeThreshold `
                     -ContentOnly $true -SkipSizeCalculation:$SkipSizeCalculation
                 $bytes += $nested.Bytes
@@ -479,7 +479,7 @@ function Remove-FslRuleTarget {
         if (-not $removal.Success) { $success = $false; $errorMessage = $removal.Error }
     }
 
-    # Leere Ordnerhuellen nach altersbasierter Bereinigung entfernen.
+    # Remove empty directory shells left behind by an age-based cleanup.
     if ($null -ne $AgeThreshold) {
         $null = Remove-FslEmptyDirectory -Path $Target -KeepRoot
     }

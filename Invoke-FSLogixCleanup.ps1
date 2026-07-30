@@ -1,100 +1,115 @@
 <#
 .SYNOPSIS
-    FSLogix Cleanup Tool - bereinigt Profile Container anhand der
-    Redirections.xml und gibt den belegten Speicherplatz der VHDX wieder frei.
+    FSLogix Cleanup Tool - cleans profile containers based on Redirections.xml
+    and reclaims the allocated space of the VHD/VHDX.
 
 .DESCRIPTION
-    Startskript fuer den Einsatz per Konsole oder geplantem Task. Es laedt das
-    mitgelieferte Modul FSLogixCleanup und ruft Invoke-FslCleanup auf.
+    Launcher for console use or a scheduled task. Loads the bundled
+    FSLogixCleanup module and calls Invoke-FslCleanup.
 
-    Ablauf je Container:
-        1. Sperre pruefen (angemeldete Benutzer werden uebersprungen)
-        2. Container einbinden
-        3. Inhalte gemaess Redirections.xml loeschen
-        4. Retrim (freie Bloecke an die virtuelle Platte melden)
-        5. Abhaengen
-        6. Kompaktieren (Optimize-VHD, ersatzweise diskpart)
-        7. Report schreiben
+    Sequence per container:
+        1. Check lock (containers of signed-in users are skipped)
+        2. Mount the container
+        3. Delete content according to Redirections.xml
+        4. Retrim (report free blocks to the virtual disk)
+        5. Dismount
+        6. Compact (Optimize-VHD, or diskpart as fallback), repeated
+           -CompactPassCount times (default 2)
+        7. Write the report
 
-    Erfordert eine Sitzung mit administrativen Rechten.
+    Requires an elevated session. Use -Gui for the graphical interface.
 
 .PARAMETER Path
-    Freigabe mit den Containern oder Pfad einzelner VHD/VHDX-Dateien.
+    Share holding the containers, or paths to individual VHD/VHDX files.
 
 .PARAMETER RedirectionsXml
-    Redirections.xml, aus der die Loeschregeln abgeleitet werden.
+    Redirections.xml the delete rules are derived from.
+
+.PARAMETER Gui
+    Open the graphical interface instead of running headless. -Path and
+    -RedirectionsXml are used to pre-fill the fields.
 
 .PARAMETER ReportOnly
-    Analyselauf ohne Aenderungen. Empfohlener erster Schritt.
+    Analysis run without changes. Recommended first step.
 
 .PARAMETER IncludeDefaultRules
-    Zusaetzlich die mitgelieferten Cache-/Temp-Regeln anwenden.
+    Also apply the bundled cache/temp rules.
 
 .PARAMETER IncludeCommonFolders
-    Auch die per ExcludeCommonFolders markierten Known Folders loeschen
-    (Desktop, Dokumente, Bilder ...). Ohne den Schalter werden sie nur berichtet.
+    Also delete the known folders flagged via ExcludeCommonFolders (Desktop,
+    Documents, Pictures, ...). Without the switch they are only reported.
 
 .PARAMETER ContainerType
-    Profile, ODFC oder All (Standard).
+    Profile, ODFC or All (default).
 
 .PARAMETER MinimumFileAgeDays
-    Nur Dateien loeschen, die seit N Tagen nicht mehr geaendert wurden.
+    Only delete files untouched for at least N days.
 
 .PARAMETER MinimumSizeMB
-    Container unterhalb dieser Groesse ueberspringen.
+    Skip containers smaller than this.
 
 .PARAMETER EmptyRecycleBin
-    Papierkorb im Container ebenfalls leeren.
+    Also empty the recycle bin inside the container.
 
 .PARAMETER SkipCleanup
-    Nur kompaktieren.
+    Compact only.
 
 .PARAMETER SkipCompact
-    Nur bereinigen.
+    Clean only.
 
 .PARAMETER CompactMode
-    Full (Standard), Quick, Retrim, Pretrimmed oder Prezeroed.
+    Full (default), Quick, Retrim, Pretrimmed or Prezeroed.
 
 .PARAMETER CompactMethod
-    Auto (Standard), OptimizeVHD oder DiskPart.
+    Auto (default), OptimizeVHD or DiskPart.
+
+.PARAMETER CompactPassCount
+    How many compaction passes to run per container. Default 2; stops early
+    once a pass reclaims nothing.
 
 .PARAMETER LogPath
-    Logdatei. Standard: .\Logs\FSLogixCleanup_<Zeitstempel>.log
+    Log file. Default: .\Logs\FSLogixCleanup_<timestamp>.log
 
 .PARAMETER ReportPath
-    Basispfad des Reports; es entstehen <ReportPath>.csv und <ReportPath>.json.
-    Standard: .\Logs\FSLogixCleanup_<Zeitstempel>
+    Base path for the report; produces <ReportPath>.csv and <ReportPath>.json.
+    Default: .\Logs\FSLogixCleanup_<timestamp>
 
 .PARAMETER Force
-    Ohne Rueckfrage ausfuehren (fuer geplante Tasks).
+    Run without the confirmation prompt (for scheduled tasks).
 
 .EXAMPLE
     .\Invoke-FSLogixCleanup.ps1 -Path \\fs01\fslogix$ -RedirectionsXml \\fs01\fslogix$\Redirections.xml -ReportOnly
 
-    Analysiert alle Container und zeigt das Einsparpotenzial.
+    Analyses all containers and reports the savings potential.
 
 .EXAMPLE
     .\Invoke-FSLogixCleanup.ps1 -Path \\fs01\fslogix$ `
         -RedirectionsXml \\fs01\fslogix$\Redirections.xml `
         -IncludeDefaultRules -EmptyRecycleBin -Force
 
-    Scharfer Lauf, geeignet fuer einen naechtlichen geplanten Task.
+    Real run, suitable for a nightly scheduled task.
+
+.EXAMPLE
+    .\Invoke-FSLogixCleanup.ps1 -Gui -Path \\fs01\fslogix$
+
+    Opens the graphical interface with the location pre-filled.
 
 .NOTES
-    Hintergrund zur Kompaktierung:
-    https://learn.microsoft.com/de-de/fslogix/concepts-vhd-disk-compaction
+    Background on compaction:
+    https://learn.microsoft.com/en-us/fslogix/concepts-vhd-disk-compaction
 #>
 #Requires -Version 5.1
-#Requires -RunAsAdministrator
 
 [CmdletBinding(SupportsShouldProcess, ConfirmImpact = 'High')]
 param(
-    [Parameter(Mandatory, Position = 0)]
-    [ValidateNotNullOrEmpty()]
+    [Parameter(Position = 0)]
     [string[]] $Path,
 
     [Parameter(Position = 1)]
     [string] $RedirectionsXml,
+
+    [Parameter()]
+    [switch] $Gui,
 
     [Parameter()]
     [switch] $ReportOnly,
@@ -140,6 +155,10 @@ param(
     [string] $CompactMethod = 'Auto',
 
     [Parameter()]
+    [ValidateRange(1, 10)]
+    [int] $CompactPassCount = 2,
+
+    [Parameter()]
     [string] $MountRoot,
 
     [Parameter()]
@@ -157,62 +176,73 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
-# --- Modul laden ---------------------------------------------------------
-$modulePath = Join-Path -Path $PSScriptRoot -ChildPath 'FSLogixCleanup\FSLogixCleanup.psd1'
+# --- Load the module -----------------------------------------------------
+$modulePath = Join-Path -Path $PSScriptRoot -ChildPath 'FSLogixCleanup/FSLogixCleanup.psd1'
 if (-not (Test-Path -LiteralPath $modulePath)) {
-    throw "Modul nicht gefunden: '$modulePath'. Das Skript muss im Repository-Stamm liegen."
+    throw "Module not found: '$modulePath'. This script must stay in the repository root."
 }
 Import-Module -Name $modulePath -Force -ErrorAction Stop
 
-# --- Standardpfade fuer Log und Report -----------------------------------
+# --- Graphical interface -------------------------------------------------
+if ($Gui) {
+    Show-FslCleanupGui -Path ($Path | Select-Object -First 1) -RedirectionsXml $RedirectionsXml
+    return
+}
+
+if (-not $Path) {
+    throw '-Path is required unless -Gui is specified.'
+}
+
+# --- Default log and report paths ----------------------------------------
 $timestamp = (Get-Date).ToString('yyyyMMdd_HHmmss')
 $logDirectory = Join-Path -Path $PSScriptRoot -ChildPath 'Logs'
 
 if (-not $LogPath)    { $LogPath    = Join-Path $logDirectory ("FSLogixCleanup_{0}.log" -f $timestamp) }
 if (-not $ReportPath) { $ReportPath = Join-Path $logDirectory ("FSLogixCleanup_{0}" -f $timestamp) }
 
-# --- Voraussetzungen anzeigen --------------------------------------------
+# --- Show prerequisites --------------------------------------------------
 $prerequisites = Test-FslPrerequisite
 $prerequisites | Format-Table -Property Name, Passed, Required, Detail -AutoSize -Wrap | Out-Host
 
 $missing = @($prerequisites | Where-Object { $_.Required -and -not $_.Passed })
 if ($missing.Count -gt 0) {
-    throw ("Voraussetzungen nicht erfuellt: {0}" -f (($missing | ForEach-Object Name) -join ', '))
+    throw ("Prerequisites not met: {0}" -f (($missing | ForEach-Object Name) -join ', '))
 }
 
-# --- Sicherheitsabfrage vor dem scharfen Lauf ----------------------------
+# --- Safety prompt before a real run -------------------------------------
 if (-not $ReportOnly -and -not $Force -and -not $WhatIfPreference) {
     Write-Host ''
-    Write-Host 'ACHTUNG: Dieser Lauf loescht Daten in den Profile Containern und' -ForegroundColor Yellow
-    Write-Host 'veraendert die VHD/VHDX-Dateien. Ein Backup wird dringend empfohlen.' -ForegroundColor Yellow
-    Write-Host 'Fuer eine gefahrlose Voranalyse: -ReportOnly verwenden.' -ForegroundColor Yellow
+    Write-Host 'WARNING: This run deletes data inside the profile containers and' -ForegroundColor Yellow
+    Write-Host 'rewrites the VHD/VHDX files. A backup is strongly recommended.' -ForegroundColor Yellow
+    Write-Host 'For a safe preview, use -ReportOnly.' -ForegroundColor Yellow
     Write-Host ''
 
-    $answer = Read-Host 'Fortfahren? [j/N]'
-    if ($answer -notmatch '^(j|ja|y|yes)$') {
-        Write-Host 'Abgebrochen.' -ForegroundColor Cyan
+    $answer = Read-Host 'Continue? [y/N]'
+    if ($answer -notmatch '^(y|yes)$') {
+        Write-Host 'Aborted.' -ForegroundColor Cyan
         return
     }
 }
 
-# --- Lauf starten --------------------------------------------------------
+# --- Run -----------------------------------------------------------------
 $arguments = @{
-    Path                = $Path
-    ContainerType       = $ContainerType
-    MinimumFileAgeDays  = $MinimumFileAgeDays
-    MinimumSizeMB       = $MinimumSizeMB
-    CompactMode         = $CompactMode
-    CompactMethod       = $CompactMethod
-    LogPath             = $LogPath
-    ReportPath          = $ReportPath
-    IncludeDefaultRules = $IncludeDefaultRules
+    Path                 = $Path
+    ContainerType        = $ContainerType
+    MinimumFileAgeDays   = $MinimumFileAgeDays
+    MinimumSizeMB        = $MinimumSizeMB
+    CompactMode          = $CompactMode
+    CompactMethod        = $CompactMethod
+    CompactPassCount     = $CompactPassCount
+    LogPath              = $LogPath
+    ReportPath           = $ReportPath
+    IncludeDefaultRules  = $IncludeDefaultRules
     IncludeCommonFolders = $IncludeCommonFolders
-    EmptyRecycleBin     = $EmptyRecycleBin
-    SkipCleanup         = $SkipCleanup
-    SkipCompact         = $SkipCompact
-    SkipSizeCalculation = $SkipSizeCalculation
-    ReportOnly          = $ReportOnly
-    InformationAction   = 'Continue'
+    EmptyRecycleBin      = $EmptyRecycleBin
+    SkipCleanup          = $SkipCleanup
+    SkipCompact          = $SkipCompact
+    SkipSizeCalculation  = $SkipSizeCalculation
+    ReportOnly           = $ReportOnly
+    InformationAction    = 'Continue'
 }
 
 if ($RedirectionsXml)  { $arguments['RedirectionsXml']  = $RedirectionsXml }
@@ -220,7 +250,7 @@ if ($CleanupRulesFile) { $arguments['CleanupRulesFile'] = $CleanupRulesFile }
 if ($RuleCategory)     { $arguments['RuleCategory']     = $RuleCategory }
 if ($MountRoot)        { $arguments['MountRoot']        = $MountRoot }
 
-# Die Rueckfrage ist oben bereits erfolgt - hier nicht erneut nachfragen.
+# The confirmation prompt already happened above - do not ask again.
 $results = Invoke-FslCleanup @arguments -Confirm:$false
 
 if ($results) {

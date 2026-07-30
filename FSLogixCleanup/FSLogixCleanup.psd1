@@ -1,23 +1,23 @@
 @{
     RootModule        = 'FSLogixCleanup.psm1'
-    ModuleVersion     = '1.0.0'
+    ModuleVersion     = '1.1.0'
     GUID              = '8f3c1a52-7d64-4b0e-9c21-2a6f5e8d4b17'
     Author            = 'Sormik'
     CompanyName       = 'Sormik'
-    Copyright         = '(c) 2026 Sormik. MIT-Lizenz.'
+    Copyright         = '(c) 2026 Sormik. MIT license.'
 
-    Description       = 'Bereinigt FSLogix Profile Container anhand der Redirections.xml und gibt den belegten Speicherplatz der VHD/VHDX durch Disk Compaction wieder frei.'
+    Description       = 'Cleans FSLogix profile containers based on Redirections.xml and reclaims the allocated space of the VHD/VHDX through disk compaction. Includes a Windows Forms interface for selecting containers.'
 
     PowerShellVersion = '5.1'
 
-    # Storage (Mount-DiskImage, Get-Partition, Optimize-Volume) gehoert zum
-    # Windows-Grundbestand. Hyper-V (Optimize-VHD) ist optional - ohne das
-    # Modul greift der diskpart-Fallback. Deshalb hier bewusst keine harte
-    # Abhaengigkeit auf Hyper-V.
+    # Storage (Mount-DiskImage, Get-Partition, Optimize-Volume) ships with
+    # Windows. Hyper-V (Optimize-VHD) is optional - without it the diskpart
+    # fallback takes over. Hence no hard dependency on Hyper-V here.
     RequiredModules   = @()
 
     FunctionsToExport = @(
         'Invoke-FslCleanup'
+        'Show-FslCleanupGui'
         'Get-FslContainer'
         'Import-FslRedirection'
         'Import-FslCleanupRule'
@@ -34,15 +34,25 @@
 
     PrivateData = @{
         PSData = @{
-            Tags         = @('FSLogix', 'VHDX', 'ProfileContainer', 'AVD', 'Cleanup', 'Compaction', 'Windows')
+            Tags         = @('FSLogix', 'VHDX', 'ProfileContainer', 'AVD', 'Cleanup', 'Compaction', 'Windows', 'GUI')
             LicenseUri   = 'https://github.com/Sormik/FSLogix-Cleanup-Tool/blob/main/LICENSE'
             ProjectUri   = 'https://github.com/Sormik/FSLogix-Cleanup-Tool'
             ReleaseNotes = @'
+1.1.0
+- Added Show-FslCleanupGui: Windows Forms interface to browse for the container
+  location and the Redirections.xml, pick containers from a scanned list and
+  follow the run in a live log. Work happens in a background runspace, so the
+  window stays responsive and runs can be cancelled between containers.
+- Compaction now runs twice per container by default (-CompactPassCount),
+  stopping early once a pass reclaims nothing.
+- Added -AppendLog so several invocations can share one log file.
+- All code, messages and documentation are now in English.
+
 1.0.0
-- Erstversion: Container-Erkennung, Mount ueber Verzeichnis-Mountpoint,
-  Regelableitung aus Redirections.xml (Excludes/Includes/ExcludeCommonFolders),
-  optionale JSON-Regeln fuer bekannte Cache-Pfade, Retrim und Kompaktierung
-  ueber Optimize-VHD mit diskpart-Fallback, CSV-/JSON-Report.
+- Initial version: container discovery, mounting via directory mount point,
+  rule derivation from Redirections.xml (excludes/includes/ExcludeCommonFolders),
+  optional JSON rules for well-known cache paths, retrim and compaction through
+  Optimize-VHD with a diskpart fallback, CSV/JSON reporting.
 '@
         }
     }

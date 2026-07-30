@@ -1,14 +1,15 @@
 function Get-FslLongPath {
     <#
     .SYNOPSIS
-        Wandelt einen Pfad in die erweiterte Win32-Schreibweise (\\?\) um.
+        Converts a path to the Win32 extended-length form (\\?\).
 
     .DESCRIPTION
-        Windows PowerShell 5.1 bricht bei Pfaden ueber MAX_PATH (260 Zeichen) ab.
-        Die .NET-IO-APIs akzeptieren jedoch das \\?\-Praefix und umgehen damit
-        die Laengenbeschraenkung. UNC-Pfade benoetigen die Sonderform \\?\UNC\.
-        In FSLogix-Containern sind tiefe Pfade (z.B. Browser-Caches, node_modules)
-        die Regel, nicht die Ausnahme.
+        Windows PowerShell 5.1 fails on paths longer than MAX_PATH (260 chars).
+        The .NET IO APIs accept the \\?\ prefix and bypass that limit. UNC paths
+        need the special \\?\UNC\ form.
+
+        Inside FSLogix containers deep paths (browser caches, node_modules) are
+        the rule rather than the exception, so this matters in practice.
     #>
     [CmdletBinding()]
     [OutputType([string])]
@@ -20,11 +21,11 @@ function Get-FslLongPath {
     if ([string]::IsNullOrWhiteSpace($Path)) { return $Path }
     if ($Path.StartsWith('\\?\', [StringComparison]::Ordinal)) { return $Path }
 
-    # Das Praefix ist reine Win32-Semantik. Auf anderen Plattformen (nur fuer
-    # Tests relevant) wuerde es den Pfad ungueltig machen.
+    # The prefix is pure Win32 semantics. On other platforms (only relevant for
+    # tests) it would turn a valid path into an invalid one.
     if ($PSVersionTable.PSVersion.Major -ge 6 -and -not $global:IsWindows) { return $Path }
 
-    # Relative Pfade zuerst absolut machen, sonst ist \\?\ ungueltig.
+    # Relative paths must be made absolute first, otherwise \\?\ is invalid.
     if (-not [System.IO.Path]::IsPathRooted($Path)) {
         $Path = [System.IO.Path]::GetFullPath((Join-Path -Path (Get-Location).ProviderPath -ChildPath $Path))
     }
@@ -39,7 +40,7 @@ function Get-FslLongPath {
 function Get-FslNormalPath {
     <#
     .SYNOPSIS
-        Entfernt das \\?\-Praefix wieder (fuer Ausgaben und Reports).
+        Strips the \\?\ prefix again (for output and reports).
     #>
     [CmdletBinding()]
     [OutputType([string])]
@@ -58,11 +59,11 @@ function Get-FslNormalPath {
 function Get-FslComparablePath {
     <#
     .SYNOPSIS
-        Normalisiert einen Pfad fuer den textuellen Vergleich.
+        Normalizes a path for textual comparison.
 
     .DESCRIPTION
-        Entfernt das \\?\-Praefix, vereinheitlicht die Trennzeichen auf das
-        Plattformzeichen und schneidet abschliessende Trennzeichen ab.
+        Removes the \\?\ prefix, unifies separators to the platform separator
+        and trims trailing separators.
     #>
     [CmdletBinding()]
     [OutputType([string])]
@@ -79,7 +80,7 @@ function Get-FslComparablePath {
 
     $trimmed = $normalized.TrimEnd($separator)
 
-    # Ein reiner Wurzelpfad ('/' bzw. 'C:\') darf nicht leer getrimmt werden.
+    # A bare root ('/' or 'C:\') must not be trimmed away to an empty string.
     if ([string]::IsNullOrEmpty($trimmed)) { return $normalized }
     $trimmed
 }
@@ -87,11 +88,11 @@ function Get-FslComparablePath {
 function Test-FslPathIsUnder {
     <#
     .SYNOPSIS
-        Prueft, ob $ChildPath innerhalb von $ParentPath liegt.
+        Tests whether $ChildPath lies inside $ParentPath.
 
     .DESCRIPTION
-        Rein textueller Vergleich auf normalisierten Pfaden. Verhindert, dass ein
-        Praefix-Treffer wie "C:\Daten" faelschlich auch "C:\Datenbank" matcht.
+        Purely textual comparison on normalized paths. Prevents a prefix match
+        such as "C:\Data" from wrongly matching "C:\Database".
     #>
     [CmdletBinding()]
     [OutputType([bool])]
@@ -119,7 +120,7 @@ function Test-FslPathIsUnder {
 function ConvertTo-FslRelativePath {
     <#
     .SYNOPSIS
-        Bildet den Pfad relativ zu einer Basis ab (z.B. fuer Report-Ausgaben).
+        Expresses a path relative to a base path (for report output).
     #>
     [CmdletBinding()]
     [OutputType([string])]

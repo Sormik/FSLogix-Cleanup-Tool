@@ -1,17 +1,17 @@
 function ConvertTo-FslWildcardRegex {
     <#
     .SYNOPSIS
-        Uebersetzt ein Pfadmuster mit Platzhaltern in einen regulaeren Ausdruck.
+        Translates a path pattern with wildcards into a regular expression.
 
     .DESCRIPTION
-        '*'  matcht beliebig viele Zeichen innerhalb einer Pfadkomponente,
-        '**' ueberschreitet Verzeichnisgrenzen,
-        '?'  matcht genau ein Zeichen.
-        Der Vergleich erfolgt case-insensitiv (Windows-Dateisystemsemantik).
+        '*'  matches any number of characters within one path component,
+        '**' crosses directory boundaries,
+        '?'  matches exactly one character.
+        Matching is case-insensitive (Windows file system semantics).
 
     .EXAMPLE
         ConvertTo-FslWildcardRegex -Pattern 'AppData\Local\Google\Chrome\User Data\*\Cache'
-        Ergibt: ^AppData\\Local\\Google\\Chrome\\User\ Data\\[^\\]*\\Cache$
+        Returns: ^AppData\\Local\\Google\\Chrome\\User\ Data\\[^\\]*\\Cache$
     #>
     [CmdletBinding()]
     [OutputType([string])]
@@ -20,8 +20,8 @@ function ConvertTo-FslWildcardRegex {
         [string] $Pattern
     )
 
-    # Steuerzeichen als Zwischenmarker - in Windows-Pfaden nicht zulaessig und
-    # daher kollisionsfrei, wenn '**' vor '*' aufgeloest wird.
+    # Control character used as an intermediate marker - it cannot occur in a
+    # Windows path, so resolving '**' before '*' is collision free.
     $globStarMarker = [char]1
 
     $normalized = $Pattern.Replace('/', '\').Trim('\')
@@ -38,7 +38,7 @@ function ConvertTo-FslWildcardRegex {
 function Test-FslContainsWildcard {
     <#
     .SYNOPSIS
-        Prueft, ob ein Muster Platzhalterzeichen enthaelt.
+        Tests whether a pattern contains wildcard characters.
     #>
     [CmdletBinding()]
     [OutputType([bool])]

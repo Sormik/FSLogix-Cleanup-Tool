@@ -1,14 +1,15 @@
 function Write-FslLog {
     <#
     .SYNOPSIS
-        Schreibt eine Log-Zeile in die Konsole und optional in eine Logdatei.
+        Writes a log line to the console and, if configured, to a log file.
 
     .DESCRIPTION
-        Zentrale Logging-Funktion des Moduls. Das Ziel der Logdatei wird ueber
-        Start-FslLogFile gesetzt und in $script:FslLogFile gehalten.
-        Die Ausgabe auf der Konsole erfolgt ueber die regulaeren PowerShell-Streams
-        (Verbose/Warning/Error/Information), damit das Verhalten ueber die
-        Standard-Preference-Variablen steuerbar bleibt.
+        Central logging function of the module. The log file target is set by
+        Start-FslLogFile and held in $script:FslLogFile.
+
+        Console output goes through the regular PowerShell streams
+        (Verbose/Warning/Error/Information) so that callers keep full control
+        via the standard preference variables.
     #>
     [CmdletBinding()]
     param(
@@ -31,11 +32,11 @@ function Write-FslLog {
 
         if ($script:FslLogFile) {
             try {
-                # Mehrere Prozesse koennen parallel auf dieselbe Datei schreiben.
-                # Ein fehlgeschlagener Log-Schreibvorgang darf den Lauf nie abbrechen.
+                # Several processes may append to the same file. A failed log
+                # write must never abort the run.
                 Add-Content -LiteralPath $script:FslLogFile -Value $line -Encoding UTF8 -ErrorAction Stop
             } catch {
-                Write-Debug ("Logdatei nicht beschreibbar: {0}" -f $_.Exception.Message)
+                Write-Debug ("Log file not writable: {0}" -f $_.Exception.Message)
             }
         }
 
@@ -53,12 +54,23 @@ function Write-FslLog {
 function Start-FslLogFile {
     <#
     .SYNOPSIS
-        Legt die Logdatei fuer den aktuellen Lauf fest und schreibt den Kopf.
+        Sets the log file for the current run and writes the header.
+
+    .PARAMETER Path
+        Target log file. Parent directories are created if missing.
+
+    .PARAMETER Append
+        Keep an existing file and append to it instead of overwriting. Used by
+        the GUI, which invokes the cleanup once per container but wants a
+        single consolidated log.
     #>
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)]
-        [string] $Path
+        [string] $Path,
+
+        [Parameter()]
+        [switch] $Append
     )
 
     $directory = Split-Path -Path $Path -Parent
@@ -68,13 +80,17 @@ function Start-FslLogFile {
 
     $script:FslLogFile = $Path
 
+    if ($Append -and (Test-Path -LiteralPath $Path)) {
+        return
+    }
+
     $header = @(
         '=' * 100
-        'FSLogix Cleanup Tool - Lauf gestartet {0}' -f (Get-Date).ToString('yyyy-MM-dd HH:mm:ss')
+        'FSLogix Cleanup Tool - run started {0}' -f (Get-Date).ToString('yyyy-MM-dd HH:mm:ss')
         'Host          : {0}' -f $env:COMPUTERNAME
-        'Benutzer      : {0}\{1}' -f $env:USERDOMAIN, $env:USERNAME
+        'User          : {0}\{1}' -f $env:USERDOMAIN, $env:USERNAME
         'PowerShell    : {0} ({1})' -f $PSVersionTable.PSVersion, $PSVersionTable.PSEdition
-        'Modulversion  : {0}' -f $MyInvocation.MyCommand.Module.Version
+        'Module version: {0}' -f $MyInvocation.MyCommand.Module.Version
         '=' * 100
     ) -join [Environment]::NewLine
 
@@ -84,13 +100,13 @@ function Start-FslLogFile {
 function Stop-FslLogFile {
     <#
     .SYNOPSIS
-        Beendet das Logging in eine Datei.
+        Stops logging to a file.
     #>
     [CmdletBinding()]
     param()
 
     if ($script:FslLogFile) {
-        Write-FslLog -Message ('Lauf beendet {0}' -f (Get-Date).ToString('yyyy-MM-dd HH:mm:ss')) -Level Info
+        Write-FslLog -Message ('Run finished {0}' -f (Get-Date).ToString('yyyy-MM-dd HH:mm:ss')) -Level Info
         $script:FslLogFile = $null
     }
 }
