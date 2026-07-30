@@ -1,185 +1,227 @@
 # FSLogix Cleanup Tool
 
-PowerShell-Werkzeug, das FSLogix Profile Container einbindet, ihren Inhalt
-anhand der `Redirections.xml` bereinigt und den dadurch frei gewordenen
-Speicherplatz der VHD/VHDX per Disk Compaction tatsächlich an das Storage
-zurückgibt.
+A PowerShell tool that mounts FSLogix profile containers, cleans their content
+based on `Redirections.xml`, and actually returns the reclaimed space of the
+VHD/VHDX to storage through disk compaction. Ships with a graphical interface
+for picking containers.
 
-## Das Problem
+## The problem
 
-Eine dynamisch wachsende VHDX wächst — sie schrumpft nie von allein.
+A dynamically expanding VHDX grows — it never shrinks on its own.
 
-1. Ein Benutzer sammelt über Monate Browser-Caches, Temp-Dateien und
-   Absturzabbilder im Profile Container an.
-2. Sie führen eine `Redirections.xml` ein, die genau diese Pfade ausschließt.
-   Ab jetzt landen **neue** Daten nicht mehr im Container.
-3. Die **alten** Daten bleiben trotzdem drin — und die VHDX bleibt groß.
-4. Selbst wenn Sie die Dateien im Container löschen, gibt die VHDX-Datei den
-   Platz nicht zurück: die Blöcke sind im Gastdateisystem frei, in der
-   Containerdatei aber weiter belegt.
+1. Over months, a user accumulates browser caches, temp files and crash dumps
+   inside their profile container.
+2. You introduce a `Redirections.xml` that excludes exactly those paths. From
+   now on **new** data no longer lands in the container.
+3. The **old** data stays — and the VHDX stays large.
+4. Even deleting the files inside the container does not return the space: the
+   blocks are free in the guest file system but still allocated in the
+   container file.
 
-Dieses Tool schließt genau diese Lücke.
+This tool closes that gap.
 
-## Ablauf
+## How it works
 
-Pro Container:
+Per container:
 
-| Schritt | Was passiert | Warum |
+| Step | What happens | Why |
 |---|---|---|
-| 1 | Sperre prüfen | Angemeldete Benutzer halten ihren Container exklusiv offen. Ein Schreibzugriff währenddessen zerstört das Profil. |
-| 2 | Einbinden | Über einen Verzeichnis-Mountpoint statt Laufwerksbuchstaben — kein 26-Mount-Limit, kürzere Pfade. |
-| 3 | Bereinigen | Regeln aus `Redirections.xml` (+ optionale JSON-Regeln) auf `\Profile` anwenden. |
-| 4 | Retrim | `Optimize-Volume -ReTrim` meldet die frei gewordenen Blöcke per UNMAP an die virtuelle Platte. |
-| 5 | Abhängen | Kompaktiert wird nur an einer nicht schreibend eingebundenen Datei. |
-| 6 | Kompaktieren | `Optimize-VHD`, ersatzweise `diskpart compact vdisk`. |
-| 7 | Berichten | Ergebnisobjekt je Container, dazu Logdatei sowie CSV- und JSON-Report. |
+| 1 | Check lock | A signed-in user holds their container exclusively open. Writing to it during a session corrupts the profile. |
+| 2 | Mount | Through a directory mount point rather than a drive letter — no 26-mount limit, shorter paths. |
+| 3 | Clean | Apply rules from `Redirections.xml` (+ optional JSON rules) to `\Profile`. |
+| 4 | Retrim | `Optimize-Volume -ReTrim` reports the freed blocks to the virtual disk via UNMAP. |
+| 5 | Dismount | Compaction only works on a file that is not attached for writing. |
+| 6 | Compact | `Optimize-VHD`, or `diskpart compact vdisk` as fallback — run **twice** by default. |
+| 7 | Report | One result object per container, plus a log file and CSV/JSON reports. |
 
-Schritt 4 ist der entscheidende und meistvergessene: **ohne Retrim bringt die
-Kompaktierung kaum etwas**, weil die VHDX-Schicht die gelöschten Bereiche noch
-für belegt hält.
+Step 4 is the decisive and most commonly forgotten one: **without a retrim,
+compaction reclaims almost nothing**, because the VHDX layer still believes the
+deleted ranges are in use.
 
-Hintergrund:
-[Microsoft Learn – VHD-Datenträgerkomprimierung](https://learn.microsoft.com/de-de/fslogix/concepts-vhd-disk-compaction)
+Background:
+[Microsoft Learn – VHD disk compaction](https://learn.microsoft.com/en-us/fslogix/concepts-vhd-disk-compaction)
 
-## Voraussetzungen
+### Why compaction runs twice
 
-- Windows (Server oder Client), PowerShell 5.1 oder 7.x
-- **Administrative Rechte** (`Mount-DiskImage`, `Add-PartitionAccessPath`, `diskpart`)
-- Schreibzugriff auf die Container-Freigabe
-- Kompaktierung, eines von beidem:
-  - **Optimize-VHD** aus dem Hyper-V-PowerShell-Modul — der bessere Weg, unterstützt `-Mode Full`
+The first pass releases the blocks the retrim reported. That pass can itself
+relocate metadata and leave further reclaimable blocks behind, so a second pass
+regularly gains additional space.
+
+`-CompactPassCount` controls this (default `2`). The loop **exits early** as
+soon as a pass reclaims nothing, so a container that is already tight costs you
+one extra measurement, not a full second compaction. Cleanup itself always runs
+exactly once — repeating it would find nothing to do.
+
+## Requirements
+
+- Windows (Server or client), PowerShell 5.1 or 7.x
+- **Administrative rights** (`Mount-DiskImage`, `Add-PartitionAccessPath`, `diskpart`)
+- Write access to the container share
+- One of the two compaction back ends:
+  - **Optimize-VHD** from the Hyper-V PowerShell module — the better option, supports `-Mode Full`
     - Server: `Install-WindowsFeature -Name Hyper-V-PowerShell`
     - Client: `Enable-WindowsOptionalFeature -Online -FeatureName Microsoft-Hyper-V-Management-PowerShell`
-  - **diskpart.exe** — Fallback, immer vorhanden, greift automatisch
+  - **diskpart.exe** — fallback, always present, used automatically
 
-Prüfen lässt sich das jederzeit mit:
+Check any time with:
 
 ```powershell
 Import-Module .\FSLogixCleanup\FSLogixCleanup.psd1
 Test-FslPrerequisite | Format-Table Name, Passed, Required, Detail -AutoSize
 ```
 
-### Grenzen
+### Limits
 
-- Nur **dynamisch wachsende** VHD/VHDX schrumpfen. Feste Datenträger werden
-  erkannt und übersprungen.
-- Container **in Benutzung** werden übersprungen — der Lauf gehört in ein
-  Wartungsfenster oder in die Nacht.
-- **Cloud Cache** und Differenzdatenträger sollten nicht offline kompaktiert
-  werden.
-- FSLogix bringt ab Version 2201 eine eigene Kompaktierung beim Abmelden mit
-  (`VHDCompactDisk`). Die ist für den laufenden Betrieb gedacht; dieses Tool
-  ist der Weg für Altbestände und für Container, die nie in den Genuss einer
-  passenden `Redirections.xml` kamen.
+- Only **dynamically expanding** VHD/VHDX shrink. Fixed disks are detected and
+  skipped.
+- Containers **in use** are skipped — schedule runs for a maintenance window or
+  overnight.
+- **Cloud Cache** and differencing disks should not be compacted offline.
+- FSLogix 2201 and later ships its own compaction on sign-out
+  (`VHDCompactDisk`). That is meant for day-to-day operation; this tool is the
+  answer for existing bloat and for containers that never had a suitable
+  `Redirections.xml`.
 
-## Schnellstart
+## Graphical interface
 
 ```powershell
-# 1. Immer zuerst: Analyse. Ändert nichts, zeigt das Einsparpotenzial.
+.\Start-FSLogixCleanupGui.ps1
+```
+
+or pre-fill the fields:
+
+```powershell
+.\Start-FSLogixCleanupGui.ps1 -Path \\fs01\fslogix$ -RedirectionsXml \\fs01\fslogix$\Redirections.xml
+```
+
+The window lets you:
+
+- browse to the container share (**Folder...**) or a single VHD/VHDX (**File...**)
+- browse to the **Redirections.xml**
+- **Scan** and tick the containers to process — containers currently in use are
+  listed in grey and cannot be selected
+- set the options: analysis mode, default cache rules, recycle bin, known
+  folders, minimum file age, compaction mode/method and the number of
+  compaction passes
+- follow the run in a live log and **Cancel** between containers
+
+The work runs in a background runspace, so the window stays responsive.
+Scanning works in a normal session; mounting and compaction need an elevated
+one — the GUI disables **Start** and says so when you are not elevated.
+
+`Analysis only` is checked by default, so the first click cannot destroy
+anything.
+
+## Command line
+
+```powershell
+# 1. Always start here: analysis. Changes nothing, shows the savings potential.
 .\Invoke-FSLogixCleanup.ps1 -Path \\fs01\fslogix$ `
                             -RedirectionsXml \\fs01\fslogix$\Redirections.xml `
                             -ReportOnly
 
-# 2. Scharfer Lauf
+# 2. Real run
 .\Invoke-FSLogixCleanup.ps1 -Path \\fs01\fslogix$ `
                             -RedirectionsXml \\fs01\fslogix$\Redirections.xml `
                             -IncludeDefaultRules -EmptyRecycleBin
 ```
 
-> **Machen Sie ein Backup, bevor Sie das erste Mal scharf laufen lassen.**
-> Das Tool löscht Daten in Produktivprofilen.
+> **Take a backup before the first real run.** The tool deletes data in
+> production profiles.
 
-## Weitere Beispiele
+### More examples
 
 ```powershell
-# Einzelner Container, nur kompaktieren (nichts löschen)
+# Single container, compaction only
 .\Invoke-FSLogixCleanup.ps1 -Path D:\Profiles\Profile_jdoe.vhdx -SkipCleanup -CompactMode Quick
 
-# Nur Office-Container, nur Cache-Regeln — ohne Redirections.xml
+# Office containers only, cache rules only — no Redirections.xml needed
 .\Invoke-FSLogixCleanup.ps1 -Path \\fs01\fslogix$ -ContainerType ODFC `
                             -IncludeDefaultRules -RuleCategory Office
 
-# Vorsichtig: nur Dateien anfassen, die seit 30 Tagen unverändert sind
+# Cautious: only touch files untouched for 30 days
 .\Invoke-FSLogixCleanup.ps1 -Path \\fs01\fslogix$ -RedirectionsXml .\Redirections.xml `
                             -MinimumFileAgeDays 30
 
-# Kleine Container überspringen, diskpart erzwingen
+# Skip small containers, force diskpart, three compaction passes
 .\Invoke-FSLogixCleanup.ps1 -Path \\fs01\fslogix$ -RedirectionsXml .\Redirections.xml `
-                            -MinimumSizeMB 5120 -CompactMethod DiskPart
+                            -MinimumSizeMB 5120 -CompactMethod DiskPart -CompactPassCount 3
 
-# Unbeaufsichtigt (geplanter Task)
+# Unattended (scheduled task)
 .\Invoke-FSLogixCleanup.ps1 -Path \\fs01\fslogix$ -RedirectionsXml .\Redirections.xml `
                             -IncludeDefaultRules -Force
+
+# Open the GUI from the same launcher
+.\Invoke-FSLogixCleanup.ps1 -Gui -Path \\fs01\fslogix$
 ```
 
-### Als Modul verwenden
+### Using the module directly
 
 ```powershell
 Import-Module .\FSLogixCleanup\FSLogixCleanup.psd1
 
-# Die größten Container zuerst
+# Largest containers first
 Get-FslContainer -Path \\fs01\fslogix$ |
     Sort-Object SizeGB -Descending |
     Select-Object -First 20 |
     Invoke-FslCleanup -RedirectionsXml .\Redirections.xml -IncludeDefaultRules
 
-# Nur kompaktieren
+# Compaction only
 Get-FslContainer -Path \\fs01\fslogix$ | Optimize-FslContainer -Mode Full
 
-# Container manuell inspizieren
+# Inspect a container by hand
 $mount = Mount-FslContainer -Path D:\Profiles\Profile_jdoe.vhdx -ReadOnly
 Get-ChildItem $mount.ProfileRoot
 Dismount-FslContainer -InputObject $mount
 ```
 
-## Wie die Redirections.xml ausgewertet wird
+## How Redirections.xml is interpreted
 
 ```xml
 <FrxProfileFolderRedirection ExcludeCommonFolders="0">
   <Excludes>
     <Exclude Copy="0">AppData\Local\Temp</Exclude>
-    <Exclude Copy="0">AppData\Local\MeineAnwendung</Exclude>
+    <Exclude Copy="0">AppData\Local\MyApplication</Exclude>
   </Excludes>
   <Includes>
-    <Include Copy="0">AppData\Local\MeineAnwendung\config</Include>
+    <Include Copy="0">AppData\Local\MyApplication\config</Include>
   </Includes>
 </FrxProfileFolderRedirection>
 ```
 
-| Element | Wird zu | Bedeutung |
+| Element | Becomes | Meaning |
 |---|---|---|
-| `<Exclude>` | `Action = Remove` | Pfad gehört nicht in den Container und wird gelöscht. |
-| `<Include>` | `Action = Keep` | Gewinnt **immer** gegen ein übergeordnetes `<Exclude>`. |
-| `ExcludeCommonFolders` | `Action = Report` | Known Folders werden standardmäßig nur berichtet. |
+| `<Exclude>` | `Action = Remove` | The path does not belong in the container and is deleted. |
+| `<Include>` | `Action = Keep` | **Always** wins against a parent `<Exclude>`. |
+| `ExcludeCommonFolders` | `Action = Report` | Known folders are only reported by default. |
 
-Im Beispiel oben wird `AppData\Local\MeineAnwendung` gelöscht — bis auf den
-Unterordner `config`, der erhalten bleibt.
+In the example above `AppData\Local\MyApplication` is deleted — except for the
+`config` subfolder, which survives.
 
-`ExcludeCommonFolders` ist eine Bitmaske:
+`ExcludeCommonFolders` is a bit mask:
 
-| Bit | Ordner | | Bit | Ordner |
+| Bit | Folder | | Bit | Folder |
 |---|---|---|---|---|
 | 1 | Contacts | | 16 | Music |
 | 2 | Desktop | | 32 | Pictures |
 | 4 | Documents | | 64 | Videos |
 | 8 | Links | | | |
 
-Beispiel: `100` = 4 + 32 + 64 = Documents, Pictures, Videos.
+Example: `100` = 4 + 32 + 64 = Documents, Pictures, Videos.
 
-Diese Ordner enthalten echte Benutzerdaten. Deshalb werden sie **nur
-berichtet**, nicht gelöscht — außer Sie setzen `-IncludeCommonFolders`
-ausdrücklich.
+These folders hold real user data, so they are **only reported**, never deleted
+— unless you explicitly pass `-IncludeCommonFolders`.
 
-Eine kommentierte Vorlage liegt unter [`examples/Redirections.xml`](examples/Redirections.xml).
+An annotated template lives in [`examples/Redirections.xml`](examples/Redirections.xml).
 
-## Zusätzliche Regeln (`-IncludeDefaultRules`)
+## Extra rules (`-IncludeDefaultRules`)
 
-`Redirections.xml` deckt nur ab, was Sie dort eingetragen haben. Für die
-üblichen Verdächtigen liefert das Tool ein eigenes Regelwerk mit:
+`Redirections.xml` only covers what you put in it. For the usual suspects the
+tool ships its own rule set:
 [`FSLogixCleanup/Config/DefaultCleanupRules.json`](FSLogixCleanup/Config/DefaultCleanupRules.json)
 
-Kategorien: `Temp`, `Browser` (Edge, Chrome, Firefox, IE), `Teams` (klassisch
-und neu), `Windows` (WER, CrashDumps, Shader-Cache, RDP-Bitmaps), `Office`,
+Categories: `Temp`, `Browser` (Edge, Chrome, Firefox, IE), `Teams` (classic and
+new), `Windows` (WER, crash dumps, shader cache, RDP bitmaps), `Office`,
 `Installer`, `Misc`.
 
 Format:
@@ -191,72 +233,73 @@ Format:
   "Action": "Remove",
   "ContentOnly": true,
   "MinimumAgeDays": 0,
-  "Description": "Chrome-Cache je Profil"
+  "Description": "Chrome cache, per profile"
 }
 ```
 
-| Feld | Bedeutung |
+| Field | Meaning |
 |---|---|
-| `Path` | Relativ zur Profilwurzel. Platzhalter: `*` innerhalb einer Ebene, `**` über Ebenen hinweg, `?` für ein Zeichen. |
-| `Action` | `Remove`, `Keep` oder `Report` |
-| `ContentOnly` | Nur den Inhalt löschen, den Ordner selbst behalten (z. B. `AppData\Local\Temp`) |
-| `MinimumAgeDays` | Nur Dateien löschen, die seit N Tagen unverändert sind |
+| `Path` | Relative to the profile root. Wildcards: `*` within one level, `**` across levels, `?` for a single character. |
+| `Action` | `Remove`, `Keep` or `Report` |
+| `ContentOnly` | Delete the content, keep the folder itself (e.g. `AppData\Local\Temp`) |
+| `MinimumAgeDays` | Only delete files untouched for N days |
 
-Eigene Regeldatei: `-CleanupRulesFile .\MeineRegeln.json`.
-Einzelne Kategorien: `-RuleCategory Browser, Teams`.
+Custom rule file: `-CleanupRulesFile .\MyRules.json`.
+Individual categories: `-RuleCategory Browser, Teams`.
 
-## Sicherheitsnetze
+## Safety nets
 
-Das Tool löscht in Produktivprofilen. Entsprechend defensiv ist es gebaut:
+The tool deletes inside production profiles, so it is built defensively:
 
-- **Gesperrte Container werden übersprungen.** Geprüft wird durch exklusives
-  Öffnen der Datei — der zuverlässigste Test dafür, ob jemand angemeldet ist.
-- **Harte Sperrliste.** `NTUSER.DAT`, `UsrClass.dat` und die zugehörigen
-  Transaktionslogs überleben jede Regel, auch eine, die sie explizit nennt.
-- **Der Profilstamm wird nie gelöscht.**
-- **Ausbruchsversuche werden verworfen.** Ein Regelpfad mit `..` führt nicht
-  aus dem Container heraus.
-- **Reparse Points werden nur als Link entfernt**, nie rekursiv verfolgt — es
-  werden also niemals Daten außerhalb des Containers gelöscht.
-- **Includes gewinnen gegen Excludes**, auch mehrere Ebenen tief.
-- **`-ReportOnly`** bindet schreibgeschützt ein und ändert garantiert nichts.
-- **`-WhatIf`** wird durchgereicht.
-- **Fehlerisolierung:** Ein defekter Container bricht den Gesamtlauf nicht ab.
-- **Mounts werden immer aufgeräumt**, auch wenn ein Schritt fehlschlägt — sonst
-  bliebe die Containerdatei dauerhaft gesperrt.
+- **Locked containers are skipped.** Detection works by opening the file
+  exclusively — the most reliable test for whether someone is signed in.
+- **Hard protection list.** `NTUSER.DAT`, `UsrClass.dat` and their transaction
+  logs survive any rule, including one that names them explicitly.
+- **The profile root is never deleted.**
+- **Escape attempts are discarded.** A rule path containing `..` cannot reach
+  outside the container.
+- **Reparse points are removed as a link only**, never traversed — so data
+  outside the container is never deleted.
+- **Includes win against excludes**, at any nesting depth.
+- **`-ReportOnly`** mounts read-only and is guaranteed to change nothing.
+- **`-WhatIf`** is passed through.
+- **Error isolation:** a broken container does not abort the overall run.
+- **Mounts are always cleaned up**, even when a step fails — otherwise the
+  container file would stay locked.
 
-## Kompaktierungsmodi
+## Compaction modes
 
-| Modus | Beschreibung |
+| Mode | Description |
 |---|---|
-| `Full` | Vollständiger Scan. Höchste Einsparung, langsamster Lauf. **Standard.** |
-| `Quick` | Nutzt nur die per Retrim gemeldeten Blöcke. Deutlich schneller. |
-| `Retrim` | Meldet nur frei, verkleinert die Datei nicht (nur mit Hyper-V-Modul). |
-| `Pretrimmed` | Überspringt den Retrim — Aufrufer garantiert ihn. |
-| `Prezeroed` | Überspringt Retrim und Nullung. |
+| `Full` | Full scan. Highest saving, slowest run. **Default.** |
+| `Quick` | Uses only the blocks reported by the retrim. Considerably faster. |
+| `Retrim` | Reports free space only, does not shrink the file (Hyper-V module only). |
+| `Pretrimmed` | Skips the retrim — the caller guarantees it. |
+| `Prezeroed` | Skips retrim and zeroing. |
 
-Bei vielen Containern und knappem Wartungsfenster ist `-CompactMode Quick` die
-pragmatische Wahl: das Tool führt vorher ohnehin einen Retrim aus.
+With many containers and a tight maintenance window, `-CompactMode Quick` is
+the pragmatic choice: the tool performs a retrim beforehand anyway.
 
-## Ausgabe
+## Output
 
-Je Container ein Objekt:
+One object per container:
 
 ```
-Container   : Profile_jdoe.vhdx
-UserName    : jdoe
-Status      : Completed
-SizeBefore  : 42,3 GB   ->  SizeAfter : 18,7 GB
-Saved       : 23,6 GB (55,79 %)
-BytesDeleted: 23,9 GB in 184.291 Dateien
-Duration    : 312,4 s
-Details     : {…}   # je Regel: Pfad, Bytes, Dateien, Erfolg
+Container       : Profile_jdoe.vhdx
+UserName        : jdoe
+Status          : Completed
+SizeBefore      : 42.3 GB   ->  SizeAfter : 18.7 GB
+Saved           : 23.6 GB (55.79 %)
+BytesDeleted    : 23.9 GB across 184,291 files
+CompactionPasses: 2
+Duration        : 312.4 s
+Details         : {…}   # per rule: path, bytes, files, success
 ```
 
-Mit `-ReportPath` entstehen zusätzlich `<Pfad>.csv` (Übersicht) und
-`<Pfad>.json` (inklusive aller Regeldetails).
+With `-ReportPath` you also get `<path>.csv` (overview) and `<path>.json`
+(including every rule detail).
 
-## Geplanter Task
+## Scheduled task
 
 ```powershell
 $action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument (
@@ -271,56 +314,57 @@ Register-ScheduledTask -TaskName 'FSLogix Container Cleanup' `
                        -User 'SYSTEM' -RunLevel Highest
 ```
 
-Das Konto braucht Vollzugriff auf die Container-Freigabe. Bei einer
-Netzwerkfreigabe ist ein Dienstkonto meist besser geeignet als `SYSTEM`
-(Computerkonto-Zugriff).
+The account needs full access to the container share. For a network share a
+service account is usually a better fit than `SYSTEM` (computer-account access).
 
-## Projektstruktur
+## Project layout
 
 ```
 FSLogix-Cleanup-Tool/
-├── Invoke-FSLogixCleanup.ps1        Startskript für Konsole und geplanten Task
+├── Invoke-FSLogixCleanup.ps1        Launcher for console and scheduled task (-Gui opens the UI)
+├── Start-FSLogixCleanupGui.ps1      Launcher for the graphical interface
 ├── FSLogixCleanup/
-│   ├── FSLogixCleanup.psd1          Modulmanifest
+│   ├── FSLogixCleanup.psd1          Module manifest
 │   ├── FSLogixCleanup.psm1          Loader
 │   ├── Config/
-│   │   └── DefaultCleanupRules.json Cache-/Temp-Regelwerk
-│   ├── Public/                      Invoke-FslCleanup, Get-FslContainer,
-│   │                                Mount-/Dismount-FslContainer,
+│   │   └── DefaultCleanupRules.json Cache/temp rule set
+│   ├── Public/                      Invoke-FslCleanup, Show-FslCleanupGui,
+│   │                                Get-FslContainer, Mount-/Dismount-FslContainer,
 │   │                                Clear-FslContainer, Optimize-FslContainer,
 │   │                                Import-FslRedirection, Test-FslPrerequisite
-│   └── Private/                     Logging, Long-Path-Löschen, Pfad-Helfer
+│   └── Private/                     Logging, long-path deletion, path helpers
 ├── examples/
-│   └── Redirections.xml             Kommentierte Vorlage
+│   └── Redirections.xml             Annotated template
 └── tests/
-    ├── FSLogixCleanup.Tests.ps1     Pester 5 (plattformunabhängige Logik)
-    └── Integration.Manual.ps1       Echter VHDX-Zyklus, Windows + Admin
+    ├── FSLogixCleanup.Tests.ps1     Pester 5 (platform independent logic)
+    └── Integration.Manual.ps1       Full VHDX cycle, Windows + admin
 ```
 
 ## Tests
 
 ```powershell
-# Unit-Tests (laufen auch ohne Adminrechte, auch unter PowerShell 7 auf Linux)
+# Unit tests (no admin needed; also run under PowerShell 7 on Linux)
 Invoke-Pester .\tests\FSLogixCleanup.Tests.ps1
 
-# Integrationstest: erzeugt eine echte VHDX und prüft den vollen Zyklus
-# Erfordert Windows und administrative Rechte.
+# Integration test: creates a real VHDX and verifies the full cycle.
+# Requires Windows and administrative rights.
 .\tests\Integration.Manual.ps1
 ```
 
-## Fehlersuche
+## Troubleshooting
 
-| Symptom | Ursache / Abhilfe |
+| Symptom | Cause / fix |
 |---|---|
-| „Container ist gesperrt" | Benutzer ist angemeldet. Im Wartungsfenster laufen lassen. |
-| „Optimize-VHD nicht verfügbar" | Hyper-V-PowerShell-Modul installieren oder `-CompactMethod DiskPart`. |
-| Kompaktierung gibt nichts frei | Fester statt dynamischer Datenträger, oder das Dateisystem im Container ist wirklich voll. Prüfen: `Get-VHD <Pfad>`. |
-| „Keine nutzbare Partition gefunden" | Container beschädigt oder unformatiert. |
-| Einzelne Pfade bleiben stehen | Antivirus hält Handles. Log auf `Debug`-Ebene prüfen: `-Debug`. |
-| Lauf ist sehr langsam | `-SkipSizeCalculation` spart die Vorabvermessung, `-CompactMode Quick` die volle Kompaktierung. |
+| "Container is locked" | The user is signed in. Run it in a maintenance window. |
+| "Optimize-VHD is not available" | Install the Hyper-V PowerShell module or use `-CompactMethod DiskPart`. |
+| Compaction reclaims nothing | Fixed instead of dynamic disk, or the file system inside really is full. Check with `Get-VHD <path>`. |
+| "No usable partition found" | Container damaged or unformatted. |
+| Individual paths remain | Antivirus holding handles. Check the debug-level log: `-Debug`. |
+| Run is very slow | `-SkipSizeCalculation` skips the up-front measurement, `-CompactMode Quick` the full compaction. |
+| GUI does not open | Windows Forms is unavailable (non-Windows, or PowerShell 7 without the Windows Desktop runtime). Use the command line. |
 
-Ausführliches Log: `-LogPath C:\Logs\fslogix.log -Verbose`
+Verbose log: `-LogPath C:\Logs\fslogix.log -Verbose`
 
-## Lizenz
+## License
 
-MIT — siehe [LICENSE](LICENSE).
+MIT — see [LICENSE](LICENSE).

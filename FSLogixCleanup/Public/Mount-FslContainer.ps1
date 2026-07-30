@@ -1,39 +1,40 @@
 function Mount-FslContainer {
     <#
     .SYNOPSIS
-        Bindet einen FSLogix Container (VHD/VHDX) ein.
+        Mounts an FSLogix container (VHD/VHDX).
 
     .DESCRIPTION
-        Der Container wird ohne Laufwerksbuchstaben eingebunden und stattdessen
-        ueber einen Verzeichnis-Mountpoint verfuegbar gemacht. Das hat zwei
-        Vorteile gegenueber Laufwerksbuchstaben:
-          - keine Begrenzung auf 26 gleichzeitige Mounts
-          - der Mountpoint ist kurz, wodurch Pfade innerhalb des Containers
-            deutlich seltener an MAX_PATH stossen
+        The container is attached without a drive letter and exposed through a
+        directory mount point instead. That has two advantages over drive
+        letters:
+          - no limit of 26 concurrent mounts
+          - the mount point is short, so paths inside the container hit
+            MAX_PATH far less often
 
-        Anschliessend wird die Nutzdatenpartition ermittelt (die groesste
-        Basic-Partition mit Dateisystem) und der Profilstamm bestimmt: FSLogix
-        legt die Profildaten im Unterordner 'Profile' (Profile Container) bzw.
-        'ODFC' (Office Container) ab.
+        The data partition is then determined (the largest basic partition
+        carrying a file system) and the profile root resolved: FSLogix stores
+        profile data in the subfolder 'Profile' (profile container) or 'ODFC'
+        (Office container).
 
     .PARAMETER Path
-        Pfad zur VHD/VHDX-Datei.
+        Path to the VHD/VHDX file.
 
     .PARAMETER MountRoot
-        Basisverzeichnis fuer die Mountpoints. Standard: %TEMP%\FSLogixCleanup.
+        Base directory for mount points. Default: <temp>\FSLogixCleanup.
 
     .PARAMETER ReadOnly
-        Bindet den Container schreibgeschuetzt ein (fuer Analyse/Reporting).
+        Mount read-only (for analysis and reporting).
 
     .PARAMETER TimeoutSeconds
-        Wartezeit, bis Partition und Volume nach dem Attach bereitstehen.
+        How long to wait for partition and volume to become available after
+        attaching.
 
     .EXAMPLE
         $mount = Mount-FslContainer -Path \\fs01\fslogix$\S-1-5-21-..._jdoe\Profile_jdoe.vhdx
         Get-ChildItem $mount.ProfileRoot
 
     .OUTPUTS
-        PSCustomObject vom Typ FSLogix.MountedContainer.
+        PSCustomObject of type FSLogix.MountedContainer.
     #>
     [CmdletBinding(SupportsShouldProcess)]
     [OutputType([PSCustomObject])]
@@ -42,9 +43,9 @@ function Mount-FslContainer {
         [ValidateNotNullOrEmpty()]
         [string] $Path,
 
+        # GetTempPath() rather than $env:TEMP: the .NET API is always defined,
+        # including in the SYSTEM context of a scheduled task with no profile.
         [Parameter()]
-        # GetTempPath() statt $env:TEMP: die .NET-API ist immer gesetzt, auch im
-        # SYSTEM-Kontext eines geplanten Tasks ohne Benutzerprofil.
         [string] $MountRoot = (Join-Path -Path ([System.IO.Path]::GetTempPath()) -ChildPath 'FSLogixCleanup'),
 
         [Parameter()]
@@ -57,10 +58,10 @@ function Mount-FslContainer {
 
     process {
         if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) {
-            throw "Container nicht gefunden: '$Path'"
+            throw "Container not found: '$Path'"
         }
 
-        if (-not $PSCmdlet.ShouldProcess($Path, 'Container einbinden')) { return }
+        if (-not $PSCmdlet.ShouldProcess($Path, 'Mount container')) { return }
 
         $storageType = if ([System.IO.Path]::GetExtension($Path) -eq '.vhd') { 'VHD' } else { 'VHDX' }
         $mountPath = Join-Path -Path $MountRoot -ChildPath ([guid]::NewGuid().ToString('N').Substring(0, 8))
@@ -71,14 +72,14 @@ function Mount-FslContainer {
                 $null = New-Item -Path $mountPath -ItemType Directory -Force
             }
 
-            Write-FslLog -Message ("Binde Container ein -> '{0}'" -f $mountPath) -Level Verbose -Container (Split-Path $Path -Leaf)
+            Write-FslLog -Message ("Mounting container -> '{0}'" -f $mountPath) -Level Verbose -Container (Split-Path $Path -Leaf)
 
             $mountParams = @{
-                ImagePath    = $Path
-                StorageType  = $storageType
+                ImagePath     = $Path
+                StorageType   = $storageType
                 NoDriveLetter = $true
-                PassThru     = $true
-                ErrorAction  = 'Stop'
+                PassThru      = $true
+                ErrorAction   = 'Stop'
             }
             if ($ReadOnly) { $mountParams['Access'] = 'ReadOnly' }
 
@@ -86,8 +87,8 @@ function Mount-FslContainer {
 
             $disk = Get-DiskImage -ImagePath $Path -ErrorAction Stop | Get-Disk -ErrorAction Stop
 
-            # Frisch angebundene virtuelle Datentraeger koennen offline oder
-            # schreibgeschuetzt erscheinen - beides hier explizit korrigieren.
+            # Freshly attached virtual disks can come up offline or read-only -
+            # correct both explicitly.
             if ($disk.IsOffline) {
                 Set-Disk -Number $disk.Number -IsOffline $false -ErrorAction SilentlyContinue
             }
@@ -97,7 +98,7 @@ function Mount-FslContainer {
 
             $partition = Wait-FslPartition -DiskNumber $disk.Number -TimeoutSeconds $TimeoutSeconds
             if ($null -eq $partition) {
-                throw "Keine nutzbare Partition im Container gefunden (Disk $($disk.Number))."
+                throw "No usable partition found in the container (disk $($disk.Number))."
             }
 
             Add-PartitionAccessPath -DiskNumber $disk.Number -PartitionNumber $partition.PartitionNumber -AccessPath $mountPath -ErrorAction Stop
@@ -106,7 +107,7 @@ function Mount-FslContainer {
 
             $profileRoot = Resolve-FslProfileRoot -MountPath $mountPath
 
-            Write-FslLog -Message ("Eingebunden: Disk {0}, Partition {1}, Profilstamm '{2}'" -f $disk.Number, $partition.PartitionNumber, $profileRoot) -Level Verbose -Container (Split-Path $Path -Leaf)
+            Write-FslLog -Message ("Mounted: disk {0}, partition {1}, profile root '{2}'" -f $disk.Number, $partition.PartitionNumber, $profileRoot) -Level Verbose -Container (Split-Path $Path -Leaf)
 
             [PSCustomObject]@{
                 PSTypeName      = 'FSLogix.MountedContainer'
@@ -122,8 +123,8 @@ function Mount-FslContainer {
                 FileSystem      = if ($volume) { $volume.FileSystemType } else { $null }
             }
         } catch {
-            # Teilweise erfolgreiche Mounts hinterlassen sonst haengende Disks.
-            Write-FslLog -Message ("Einbinden fehlgeschlagen: {0}" -f $_.Exception.Message) -Level Warning -Container (Split-Path $Path -Leaf)
+            # A partially successful mount would otherwise leave a dangling disk.
+            Write-FslLog -Message ("Mount failed: {0}" -f $_.Exception.Message) -Level Warning -Container (Split-Path $Path -Leaf)
 
             if ($diskImage) {
                 Dismount-DiskImage -ImagePath $Path -ErrorAction SilentlyContinue | Out-Null
@@ -139,19 +140,19 @@ function Mount-FslContainer {
 function Dismount-FslContainer {
     <#
     .SYNOPSIS
-        Loest die Einbindung eines Containers wieder auf.
+        Detaches a previously mounted container.
 
     .DESCRIPTION
-        Entfernt zuerst den Verzeichnis-Mountpoint, danach das Disk-Image und
-        raeumt das Mountverzeichnis auf. Wird bewusst mehrfach wiederholt:
-        unmittelbar nach Loeschvorgaengen halten Virenscanner oder der
-        Indexdienst kurzzeitig noch Handles offen.
+        Removes the directory mount point first, then the disk image, and
+        finally cleans up the mount directory. Retried on purpose: right after
+        delete operations, antivirus or the indexing service may still hold
+        handles open briefly.
 
     .PARAMETER InputObject
-        Das von Mount-FslContainer gelieferte Objekt.
+        The object returned by Mount-FslContainer.
 
     .PARAMETER RetryCount
-        Anzahl der Wiederholungen beim Abhaengen. Standard 5.
+        Number of dismount attempts. Default 5.
 
     .EXAMPLE
         Dismount-FslContainer -InputObject $mount
@@ -168,25 +169,25 @@ function Dismount-FslContainer {
     )
 
     process {
-        if (-not $PSCmdlet.ShouldProcess($InputObject.Path, 'Container abhaengen')) { return }
+        if (-not $PSCmdlet.ShouldProcess($InputObject.Path, 'Dismount container')) { return }
 
         $containerName = Split-Path $InputObject.Path -Leaf
 
-        # Schreibpuffer des Volumes leeren, bevor der Datentraeger verschwindet.
-        # Ohne Laufwerksbuchstaben geht das nur ueber das Volume-Objekt.
+        # Flush the volume write cache before the disk disappears. Without a
+        # drive letter this only works through the volume object.
         try {
             Get-Partition -DiskNumber $InputObject.DiskNumber -PartitionNumber $InputObject.PartitionNumber -ErrorAction Stop |
                 Get-Volume -ErrorAction Stop |
                 Write-VolumeCache -ErrorAction SilentlyContinue
         } catch {
-            Write-FslLog -Message ("Volume-Cache nicht leerbar: {0}" -f $_.Exception.Message) -Level Debug -Container $containerName
+            Write-FslLog -Message ("Could not flush volume cache: {0}" -f $_.Exception.Message) -Level Debug -Container $containerName
         }
 
         for ($attempt = 1; $attempt -le $RetryCount; $attempt++) {
             try {
-                # Der Mountpoint ist nicht die kritische Operation: schlaegt das
-                # Entfernen fehl (z.B. weil ein frueherer Versuch ihn bereits
-                # geloest hat), darf das den Dismount nicht blockieren.
+                # The mount point is not the critical operation: if removing it
+                # fails (e.g. because an earlier attempt already did), that must
+                # not block the dismount.
                 if ($InputObject.MountPath -and (Test-Path -LiteralPath $InputObject.MountPath)) {
                     try {
                         Remove-PartitionAccessPath `
@@ -195,7 +196,7 @@ function Dismount-FslContainer {
                             -AccessPath $InputObject.MountPath `
                             -ErrorAction Stop
                     } catch {
-                        Write-FslLog -Message ("Mountpoint nicht loesbar: {0}" -f $_.Exception.Message) -Level Debug -Container $containerName
+                        Write-FslLog -Message ("Could not remove mount point: {0}" -f $_.Exception.Message) -Level Debug -Container $containerName
                     }
                 }
 
@@ -205,19 +206,19 @@ function Dismount-FslContainer {
                     Remove-Item -LiteralPath $InputObject.MountPath -Force -Recurse -ErrorAction SilentlyContinue
                 }
 
-                Write-FslLog -Message 'Container abgehaengt.' -Level Verbose -Container $containerName
+                Write-FslLog -Message 'Container dismounted.' -Level Verbose -Container $containerName
                 return
             } catch {
                 if ($attempt -eq $RetryCount) {
-                    Write-FslLog -Message ("Abhaengen nach {0} Versuchen fehlgeschlagen: {1}" -f $RetryCount, $_.Exception.Message) -Level Error -Container $containerName
+                    Write-FslLog -Message ("Dismount failed after {0} attempts: {1}" -f $RetryCount, $_.Exception.Message) -Level Error -Container $containerName
 
-                    # Notfall: Image auf jeden Fall loesen, damit die Datei nicht
-                    # dauerhaft gesperrt bleibt.
+                    # Emergency: release the image no matter what, so the file
+                    # does not stay locked forever.
                     Dismount-DiskImage -ImagePath $InputObject.Path -ErrorAction SilentlyContinue | Out-Null
                     throw
                 }
 
-                Write-FslLog -Message ("Abhaengen Versuch {0}/{1} fehlgeschlagen, warte..." -f $attempt, $RetryCount) -Level Debug -Container $containerName
+                Write-FslLog -Message ("Dismount attempt {0}/{1} failed, waiting..." -f $attempt, $RetryCount) -Level Debug -Container $containerName
                 Start-Sleep -Seconds ([Math]::Min(2 * $attempt, 10))
             }
         }
@@ -227,13 +228,13 @@ function Dismount-FslContainer {
 function Wait-FslPartition {
     <#
     .SYNOPSIS
-        Wartet auf die Nutzdatenpartition eines frisch eingebundenen Datentraegers.
+        Waits for the data partition of a freshly attached disk.
 
     .DESCRIPTION
-        Zwischen Mount-DiskImage und der Verfuegbarkeit der Partition liegt ein
-        kurzes Zeitfenster, in dem Get-Partition noch nichts oder nur die
-        reservierte Partition liefert. Ausgewaehlt wird die groesste Partition,
-        die weder reserviert noch eine System-/Recovery-Partition ist.
+        Between Mount-DiskImage and the partition being available there is a
+        short window where Get-Partition returns nothing, or only the reserved
+        partition. The largest partition that is neither reserved nor a
+        system/recovery partition is selected.
     #>
     [CmdletBinding()]
     param(
@@ -262,12 +263,12 @@ function Wait-FslPartition {
 function Resolve-FslProfileRoot {
     <#
     .SYNOPSIS
-        Bestimmt den Profilstamm innerhalb eines eingebundenen Containers.
+        Determines the profile root inside a mounted container.
 
     .DESCRIPTION
-        Profile Container legen die Daten unter '\Profile' ab, Office Container
-        unter '\ODFC'. Aeltere oder manuell erzeugte Container koennen die Daten
-        direkt in der Wurzel halten - dann wird der Mountpfad selbst verwendet.
+        Profile containers store data under '\Profile', Office containers under
+        '\ODFC'. Older or hand-made containers may keep the data in the volume
+        root - in that case the mount path itself is used.
     #>
     [CmdletBinding()]
     [OutputType([string])]
@@ -281,6 +282,6 @@ function Resolve-FslProfileRoot {
         if (Test-Path -LiteralPath $full -PathType Container) { return $full }
     }
 
-    Write-FslLog -Message ("Kein 'Profile'/'ODFC'-Ordner gefunden, verwende Containerwurzel '{0}'." -f $MountPath) -Level Verbose
+    Write-FslLog -Message ("No 'Profile'/'ODFC' folder found, using container root '{0}'." -f $MountPath) -Level Verbose
     $MountPath
 }

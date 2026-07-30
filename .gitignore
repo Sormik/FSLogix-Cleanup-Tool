@@ -1,4 +1,4 @@
-# Laufzeitausgaben des Tools
+# Tool runtime output
 Logs/
 *.log
 
@@ -6,7 +6,7 @@ Logs/
 FSLogixCleanup_*.csv
 FSLogixCleanup_*.json
 
-# Testartefakte
+# Test artifacts
 *.vhd
 *.vhdx
 TestResults*.xml

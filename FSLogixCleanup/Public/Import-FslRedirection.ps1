@@ -1,39 +1,38 @@
 function Import-FslRedirection {
     <#
     .SYNOPSIS
-        Liest eine FSLogix Redirections.xml ein und erzeugt daraus Bereinigungsregeln.
+        Reads an FSLogix Redirections.xml and turns it into cleanup rules.
 
     .DESCRIPTION
-        Die Redirections.xml steuert, welche Profilinhalte NICHT in den
-        Profile Container aufgenommen werden. Wird sie erst nachtraeglich
-        eingefuehrt oder erweitert, verbleiben die zuvor eingesammelten Daten
-        im Container und belegen dort dauerhaft Platz.
+        Redirections.xml controls which profile content is kept OUT of the
+        Profile Container. When it is introduced or extended after the fact,
+        the previously collected data stays inside the container and keeps
+        occupying space forever.
 
-        Diese Funktion uebersetzt die XML in ein Regelobjekt:
-          - <Exclude>-Eintraege werden zu Loeschregeln (Action = 'Remove')
-          - <Include>-Eintraege werden zu Schutzregeln (Action = 'Keep') und
-            gewinnen immer gegen eine uebergeordnete Exclude-Regel
-          - ExcludeCommonFolders wird als Bitmaske ausgewertet und auf die
-            betroffenen Known Folders abgebildet
+        This function translates the XML into rule objects:
+          - <Exclude> entries become delete rules (Action = 'Remove')
+          - <Include> entries become protection rules (Action = 'Keep') and
+            always win against a parent Exclude rule
+          - ExcludeCommonFolders is evaluated as a bit mask and mapped to the
+            affected known folders
 
-        Alle Pfade sind relativ zur Profilwurzel (%USERPROFILE% bzw. dem
-        Ordner 'Profile' innerhalb des gemounteten Containers).
+        All paths are relative to the profile root (%USERPROFILE%, i.e. the
+        'Profile' folder inside the mounted container).
 
     .PARAMETER Path
-        Pfad zur Redirections.xml.
+        Path to Redirections.xml.
 
     .PARAMETER IncludeCommonFolders
-        Uebernimmt die ueber ExcludeCommonFolders markierten Known Folders
-        (Desktop, Dokumente, Bilder ...) ebenfalls als Loeschregeln.
-        Ohne diesen Schalter werden sie nur als Regel mit Action = 'Report'
-        gefuehrt - denn hier liegen echte Benutzerdaten, deren Loeschung
-        eine bewusste Entscheidung sein muss.
+        Also turn the known folders flagged via ExcludeCommonFolders (Desktop,
+        Documents, Pictures, ...) into delete rules. Without this switch they
+        are only listed with Action = 'Report' - real user data lives there, so
+        deleting it must be a deliberate decision.
 
     .EXAMPLE
         Import-FslRedirection -Path \\server\fslogix\Redirections.xml
 
     .OUTPUTS
-        PSCustomObject mit SourcePath, ExcludeCommonFolders und Rules.
+        PSCustomObject with SourcePath, ExcludeCommonFolders and Rules.
     #>
     [CmdletBinding()]
     [OutputType([PSCustomObject])]
@@ -48,11 +47,10 @@ function Import-FslRedirection {
     )
 
     begin {
-        # Bitmaske aus der FSLogix-Dokumentation (Attribut ExcludeCommonFolders).
-        # Bewusst ein Array statt [ordered]@{1='Contacts';...}: der Indexer einer
-        # OrderedDictionary greift bei einem int auf die POSITION zu, nicht auf
-        # den Schluessel - $map[4] lieferte damit das fuenfte Element statt des
-        # Eintrags mit Bit 4.
+        # Bit mask from the FSLogix documentation (ExcludeCommonFolders attribute).
+        # Deliberately an array rather than [ordered]@{1='Contacts';...}: the
+        # indexer of an OrderedDictionary treats an int as a POSITION, not a
+        # key, so $map[4] would return the fifth entry instead of bit 4.
         $commonFolderMap = @(
             [PSCustomObject]@{ Bit = 1;  Name = 'Contacts' }
             [PSCustomObject]@{ Bit = 2;  Name = 'Desktop' }
@@ -66,20 +64,20 @@ function Import-FslRedirection {
 
     process {
         if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) {
-            throw "Redirections.xml nicht gefunden: '$Path'"
+            throw "Redirections.xml not found: '$Path'"
         }
 
-        Write-FslLog -Message ("Lese Redirections.xml: {0}" -f $Path) -Level Verbose
+        Write-FslLog -Message ("Reading Redirections.xml: {0}" -f $Path) -Level Verbose
 
         try {
             [xml] $xml = Get-Content -LiteralPath $Path -Raw -Encoding UTF8 -ErrorAction Stop
         } catch {
-            throw "Redirections.xml konnte nicht als XML gelesen werden ('$Path'): $($_.Exception.Message)"
+            throw "Redirections.xml could not be parsed as XML ('$Path'): $($_.Exception.Message)"
         }
 
         $root = $xml.FrxProfileFolderRedirection
         if ($null -eq $root) {
-            throw "Ungueltige Redirections.xml ('$Path'): Wurzelelement <FrxProfileFolderRedirection> fehlt."
+            throw "Invalid Redirections.xml ('$Path'): root element <FrxProfileFolderRedirection> is missing."
         }
 
         $rules = [System.Collections.Generic.List[PSCustomObject]]::new()
@@ -100,12 +98,12 @@ function Import-FslRedirection {
                 Source       = 'Exclude'
                 Copy         = $copyValue
                 Origin       = $Path
-                Description  = "Exclude aus Redirections.xml (Copy=$copyValue)"
+                Description  = "Exclude from Redirections.xml (Copy=$copyValue)"
             })
         }
 
         # --- <Includes> ----------------------------------------------------
-        # Includes heben eine uebergeordnete Exclude-Regel gezielt wieder auf.
+        # Includes selectively re-enable a path inside a parent Exclude.
         foreach ($include in @($root.SelectNodes('Includes/Include'))) {
             $relativePath = ([string]$include.InnerText).Trim()
             if ([string]::IsNullOrWhiteSpace($relativePath)) { continue }
@@ -121,7 +119,7 @@ function Import-FslRedirection {
                 Source       = 'Include'
                 Copy         = $copyValue
                 Origin       = $Path
-                Description  = 'Include aus Redirections.xml - wird geschuetzt'
+                Description  = 'Include from Redirections.xml - protected'
             })
         }
 
@@ -144,20 +142,20 @@ function Import-FslRedirection {
                     Source       = 'CommonFolder'
                     Copy         = 0
                     Origin       = $Path
-                    Description  = "ExcludeCommonFolders-Bit $($folder.Bit) ($($folder.Name))"
+                    Description  = "ExcludeCommonFolders bit $($folder.Bit) ($($folder.Name))"
                 })
             }
         }
 
         if ($matchedCommonFolders.Count -gt 0 -and -not $IncludeCommonFolders) {
             Write-FslLog -Level Verbose -Message (
-                "ExcludeCommonFolders={0} gesetzt ({1}). Diese Ordner werden nur berichtet. " +
-                "Zum Loeschen -IncludeCommonFolders verwenden." -f $commonFoldersValue, ($matchedCommonFolders -join ', ')
+                "ExcludeCommonFolders={0} is set ({1}). These folders are only reported. " +
+                "Use -IncludeCommonFolders to delete them." -f $commonFoldersValue, ($matchedCommonFolders -join ', ')
             )
         }
 
         Write-FslLog -Level Verbose -Message (
-            "Redirections.xml eingelesen: {0} Exclude-, {1} Include-, {2} CommonFolder-Regeln." -f
+            "Redirections.xml parsed: {0} exclude, {1} include, {2} common-folder rules." -f
                 @($rules | Where-Object Source -eq 'Exclude').Count,
                 @($rules | Where-Object Source -eq 'Include').Count,
                 $matchedCommonFolders.Count
@@ -176,28 +174,28 @@ function Import-FslRedirection {
 function Import-FslCleanupRule {
     <#
     .SYNOPSIS
-        Laedt zusaetzliche Bereinigungsregeln aus einer JSON-Datei.
+        Loads additional cleanup rules from a JSON file.
 
     .DESCRIPTION
-        Ergaenzt die aus der Redirections.xml abgeleiteten Regeln um bekannte
-        Cache- und Temp-Pfade (Browser, Teams, Windows Error Reporting ...),
-        die FSLogix selbst nicht ausschliesst, aber dauerhaft Platz im Container
-        belegen. Standarddatei: Config\DefaultCleanupRules.json.
+        Extends the rules derived from Redirections.xml with well-known cache
+        and temp paths (browsers, Teams, Windows Error Reporting, ...) that
+        FSLogix does not exclude by itself but which permanently occupy space
+        inside the container. Default file: Config\DefaultCleanupRules.json.
 
-        Format je Regel:
+        Rule format:
           {
-            "Path": "AppData\\Local\\Temp",   Pfad relativ zur Profilwurzel, Wildcards erlaubt
+            "Path": "AppData\\Local\\Temp",   path relative to the profile root, wildcards allowed
             "Action": "Remove",                Remove | Keep | Report
-            "ContentOnly": true,               nur Inhalt loeschen, Ordner behalten
-            "MinimumAgeDays": 7,               nur Dateien aelter als N Tage
-            "Description": "Benutzer-Temp"
+            "ContentOnly": true,               delete content only, keep the folder
+            "MinimumAgeDays": 7,               only files older than N days
+            "Description": "User temp"
           }
 
     .PARAMETER Path
-        Pfad zur JSON-Regeldatei.
+        Path to the JSON rule file.
 
     .PARAMETER Category
-        Optionaler Filter auf die Kategorien der Regeldatei.
+        Optional filter on the categories defined in the rule file.
 
     .EXAMPLE
         Import-FslCleanupRule -Path .\Config\DefaultCleanupRules.json -Category Browser, Temp
@@ -214,19 +212,19 @@ function Import-FslCleanupRule {
     )
 
     if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) {
-        throw "Regeldatei nicht gefunden: '$Path'"
+        throw "Rule file not found: '$Path'"
     }
 
     try {
         $json = Get-Content -LiteralPath $Path -Raw -Encoding UTF8 | ConvertFrom-Json -ErrorAction Stop
     } catch {
-        throw "Regeldatei konnte nicht als JSON gelesen werden ('$Path'): $($_.Exception.Message)"
+        throw "Rule file could not be parsed as JSON ('$Path'): $($_.Exception.Message)"
     }
 
     $rules = [System.Collections.Generic.List[PSCustomObject]]::new()
 
-    # Optionale Felder duerfen in der JSON fehlen - daher konsequent ueber
-    # Get-FslProperty lesen statt direkt zuzugreifen.
+    # Optional fields may be absent from the JSON, so read everything through
+    # Get-FslProperty instead of accessing properties directly.
     foreach ($entry in @($json.Rules)) {
         $rulePath = [string](Get-FslProperty -InputObject $entry -Name 'Path')
         if ([string]::IsNullOrWhiteSpace($rulePath)) { continue }
@@ -247,7 +245,7 @@ function Import-FslCleanupRule {
         })
     }
 
-    Write-FslLog -Message ("{0} Bereinigungsregeln aus '{1}' geladen." -f $rules.Count, $Path) -Level Verbose
+    Write-FslLog -Message ("Loaded {0} cleanup rules from '{1}'." -f $rules.Count, $Path) -Level Verbose
 
     [PSCustomObject]@{
         PSTypeName = 'FSLogix.CleanupRuleSet'

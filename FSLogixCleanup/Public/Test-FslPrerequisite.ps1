@@ -1,15 +1,15 @@
 function Test-FslPrerequisite {
     <#
     .SYNOPSIS
-        Prueft, ob die Umgebung fuer Mount und Kompaktierung geeignet ist.
+        Checks whether the environment is suitable for mounting and compaction.
 
     .DESCRIPTION
-        Liefert je Voraussetzung ein Ergebnisobjekt mit Status und Hinweis.
-        Mit -Quiet wird nur $true/$false zurueckgegeben, wenn alle als
-        zwingend markierten Punkte erfuellt sind.
+        Returns one result object per prerequisite with status and hint.
+        With -Quiet only $true/$false is returned, indicating whether all
+        required checks passed.
 
     .PARAMETER Quiet
-        Nur boolesches Gesamtergebnis zurueckgeben.
+        Return only the boolean overall result.
 
     .EXAMPLE
         Test-FslPrerequisite | Format-Table Name, Passed, Required, Detail -AutoSize
@@ -33,50 +33,50 @@ function Test-FslPrerequisite {
         })
     }
 
-    # --- Betriebssystem --------------------------------------------------
+    # --- Operating system -------------------------------------------------
     $isWindows = ($PSVersionTable.PSVersion.Major -lt 6) -or $global:IsWindows
-    Add-Check -Name 'Betriebssystem' -Passed $isWindows -Required $true -Detail $(
-        if ($isWindows) { 'Windows erkannt.' }
-        else { 'Mount-DiskImage und diskpart gibt es nur unter Windows.' })
+    Add-Check -Name 'Operating system' -Passed $isWindows -Required $true -Detail $(
+        if ($isWindows) { 'Windows detected.' }
+        else { 'Mount-DiskImage and diskpart exist on Windows only.' })
 
-    # --- PowerShell-Version ----------------------------------------------
+    # --- PowerShell version -----------------------------------------------
     $versionOk = $PSVersionTable.PSVersion -ge [version]'5.1'
     Add-Check -Name 'PowerShell >= 5.1' -Passed $versionOk -Required $true -Detail (
-        'Gefunden: {0} ({1})' -f $PSVersionTable.PSVersion, $PSVersionTable.PSEdition)
+        'Found: {0} ({1})' -f $PSVersionTable.PSVersion, $PSVersionTable.PSEdition)
 
-    # --- Administrative Rechte -------------------------------------------
+    # --- Elevation ---------------------------------------------------------
     $isAdmin = Test-FslElevation
-    Add-Check -Name 'Administrative Rechte' -Passed $isAdmin -Required $true -Detail $(
-        if ($isAdmin) { 'Sitzung laeuft erhoeht.' }
-        else { 'Mount-DiskImage, Add-PartitionAccessPath und diskpart erfordern Administratorrechte.' })
+    Add-Check -Name 'Administrative rights' -Passed $isAdmin -Required $true -Detail $(
+        if ($isAdmin) { 'Session is elevated.' }
+        else { 'Mount-DiskImage, Add-PartitionAccessPath and diskpart require administrator rights.' })
 
-    # --- Storage-Modul ---------------------------------------------------
+    # --- Storage module ----------------------------------------------------
     $storageOk = [bool](Get-Command -Name 'Mount-DiskImage' -ErrorAction SilentlyContinue)
-    Add-Check -Name 'Storage-Modul' -Passed $storageOk -Required $true -Detail $(
-        if ($storageOk) { 'Mount-DiskImage verfuegbar.' }
-        else { 'Windows-Feature bzw. Modul "Storage" fehlt.' })
+    Add-Check -Name 'Storage module' -Passed $storageOk -Required $true -Detail $(
+        if ($storageOk) { 'Mount-DiskImage available.' }
+        else { 'The Windows "Storage" module/feature is missing.' })
 
-    # --- Kompaktierungsmethoden ------------------------------------------
+    # --- Compaction methods ------------------------------------------------
     $optimizeVhdOk = [bool](Get-Command -Name 'Optimize-VHD' -ErrorAction SilentlyContinue)
-    Add-Check -Name 'Optimize-VHD (Hyper-V-Modul)' -Passed $optimizeVhdOk -Required $false -Detail $(
-        if ($optimizeVhdOk) { 'Vollstaendige Kompaktierung (Mode Full) moeglich.' }
-        else { 'Optional. Nachruesten: Enable-WindowsOptionalFeature -Online -FeatureName Microsoft-Hyper-V-Management-PowerShell (Client) bzw. Install-WindowsFeature Hyper-V-PowerShell (Server). Ohne das Modul wird diskpart verwendet.' })
+    Add-Check -Name 'Optimize-VHD (Hyper-V module)' -Passed $optimizeVhdOk -Required $false -Detail $(
+        if ($optimizeVhdOk) { 'Full compaction (mode Full) available.' }
+        else { 'Optional. Install with: Enable-WindowsOptionalFeature -Online -FeatureName Microsoft-Hyper-V-Management-PowerShell (client) or Install-WindowsFeature Hyper-V-PowerShell (server). Without it diskpart is used.' })
 
     $diskpartOk = [bool](Get-Command -Name 'diskpart.exe' -CommandType Application -ErrorAction SilentlyContinue)
     Add-Check -Name 'diskpart.exe' -Passed $diskpartOk -Required $false -Detail $(
-        if ($diskpartOk) { 'Fallback-Kompaktierung verfuegbar.' }
-        else { 'Fallback nicht verfuegbar.' })
+        if ($diskpartOk) { 'Fallback compaction available.' }
+        else { 'Fallback not available.' })
 
     $compactionPossible = $optimizeVhdOk -or $diskpartOk
-    Add-Check -Name 'Kompaktierung moeglich' -Passed $compactionPossible -Required $true -Detail $(
-        if ($compactionPossible) { 'Mindestens eine Methode vorhanden.' }
-        else { 'Weder Optimize-VHD noch diskpart gefunden.' })
+    Add-Check -Name 'Compaction possible' -Passed $compactionPossible -Required $true -Detail $(
+        if ($compactionPossible) { 'At least one method is present.' }
+        else { 'Neither Optimize-VHD nor diskpart was found.' })
 
-    # --- Robocopy (Fallback fuer lange Pfade) -----------------------------
+    # --- Robocopy (long path fallback) -------------------------------------
     $robocopyOk = [bool](Get-Command -Name 'robocopy.exe' -CommandType Application -ErrorAction SilentlyContinue)
     Add-Check -Name 'robocopy.exe' -Passed $robocopyOk -Required $false -Detail $(
-        if ($robocopyOk) { 'Fallback fuer sehr lange Pfade verfuegbar.' }
-        else { 'Ohne robocopy koennen einzelne tiefe Pfade unloeschbar bleiben.' })
+        if ($robocopyOk) { 'Fallback for very long paths available.' }
+        else { 'Without robocopy some deep paths may remain undeletable.' })
 
     if ($Quiet) {
         return -not [bool](@($checks | Where-Object { $_.Required -and -not $_.Passed }).Count)
@@ -88,7 +88,7 @@ function Test-FslPrerequisite {
 function Test-FslElevation {
     <#
     .SYNOPSIS
-        Prueft, ob die aktuelle Sitzung mit administrativen Rechten laeuft.
+        Tests whether the current session runs with administrative rights.
     #>
     [CmdletBinding()]
     [OutputType([bool])]
@@ -110,7 +110,7 @@ function Test-FslElevation {
 function Assert-FslPrerequisite {
     <#
     .SYNOPSIS
-        Bricht ab, wenn eine zwingende Voraussetzung fehlt.
+        Aborts when a required prerequisite is missing.
     #>
     [CmdletBinding()]
     param()
@@ -118,6 +118,6 @@ function Assert-FslPrerequisite {
     $failed = @(Test-FslPrerequisite | Where-Object { $_.Required -and -not $_.Passed })
     if ($failed.Count -gt 0) {
         $message = ($failed | ForEach-Object { "- $($_.Name): $($_.Detail)" }) -join [Environment]::NewLine
-        throw "Voraussetzungen nicht erfuellt:$([Environment]::NewLine)$message"
+        throw "Prerequisites not met:$([Environment]::NewLine)$message"
     }
 }

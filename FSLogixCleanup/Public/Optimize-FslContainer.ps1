@@ -1,59 +1,57 @@
 function Optimize-FslContainer {
     <#
     .SYNOPSIS
-        Gibt belegten, aber nicht mehr genutzten Speicherplatz einer VHD/VHDX
-        wieder an das Dateisystem zurueck (Disk Compaction).
+        Returns allocated but unused space of a VHD/VHDX back to the file
+        system (disk compaction).
 
     .DESCRIPTION
-        Eine dynamisch wachsende VHDX gibt Platz nicht von selbst zurueck:
-        geloeschte Dateien hinterlassen Bloecke, die im Gastdateisystem frei,
-        in der Containerdatei aber weiterhin belegt sind. Erst die Kompaktierung
-        entfernt diese Bloecke.
+        A dynamically expanding VHDX never shrinks by itself: deleted files
+        leave behind blocks that are free inside the guest file system but
+        still allocated in the container file. Only compaction removes them.
 
-        Der Ablauf entspricht der von Microsoft dokumentierten Reihenfolge
-        (siehe https://learn.microsoft.com/fslogix/concepts-vhd-disk-compaction):
+        The sequence follows the order documented by Microsoft
+        (see https://learn.microsoft.com/fslogix/concepts-vhd-disk-compaction):
 
-          1. RETRIM im Gast    - das NTFS im Container meldet freie Bereiche per
-                                 UNMAP an die virtuelle Platte. Ohne diesen
-                                 Schritt weiss die VHDX-Schicht nicht, welche
-                                 Bloecke verworfen werden duerfen.
-          2. Abhaengen         - kompaktiert wird nur an einer nicht schreibend
-                                 eingebundenen Datei.
-          3. COMPACT           - Optimize-VHD (Hyper-V-Modul) oder, falls nicht
-                                 vorhanden, 'diskpart compact vdisk'.
+          1. RETRIM in the guest - NTFS inside the container reports free
+                                   ranges via UNMAP to the virtual disk.
+                                   Without this the VHDX layer does not know
+                                   which blocks may be discarded.
+          2. Dismount            - compaction only works on a file that is not
+                                   attached for writing.
+          3. COMPACT             - Optimize-VHD (Hyper-V module) or, if that is
+                                   unavailable, 'diskpart compact vdisk'.
 
-        Voraussetzungen und Grenzen:
-          - Nur dynamisch wachsende Datentraeger schrumpfen. Feste (fixed) VHD/VHDX
-            haben ihre Groesse bereits vollstaendig belegt.
-          - Der Container darf nicht in Benutzung sein.
-          - Optimize-VHD verlangt einen abgehaengten oder schreibgeschuetzt
-            eingebundenen Datentraeger.
-          - Ein Container mit Differenzdatentraeger/Cloud Cache sollte nicht
-            offline kompaktiert werden.
+        Requirements and limits:
+          - Only dynamically expanding disks shrink. Fixed VHD/VHDX already
+            occupy their full size.
+          - The container must not be in use.
+          - Optimize-VHD requires a detached or read-only attached disk.
+          - Containers with differencing disks / Cloud Cache should not be
+            compacted offline.
 
     .PARAMETER Path
-        Pfad zur VHD/VHDX-Datei. Muss abgehaengt und frei von Sperren sein.
+        Path to the VHD/VHDX file. Must be detached and free of locks.
 
     .PARAMETER Mode
-        Full        vollstaendiger Scan, hoechste Einsparung, langsamster Lauf (Standard)
-        Quick       nutzt nur die per RETRIM als frei gemeldeten Bloecke
-        Retrim      meldet nur frei, ohne die Datei zu verkleinern
-        Pretrimmed  ueberspringt den Retrim (Aufrufer garantiert ihn)
-        Prezeroed   ueberspringt Retrim und Nullung
+        Full        full scan, highest saving, slowest run (default)
+        Quick       uses only blocks reported free by RETRIM
+        Retrim      only reports free space, does not shrink the file
+        Pretrimmed  skips the retrim (caller guarantees it)
+        Prezeroed   skips retrim and zeroing
 
     .PARAMETER Method
-        Auto        Optimize-VHD, sonst diskpart (Standard)
-        OptimizeVHD erzwingt das Hyper-V-Modul
-        DiskPart    erzwingt diskpart
+        Auto        Optimize-VHD, otherwise diskpart (default)
+        OptimizeVHD force the Hyper-V module
+        DiskPart    force diskpart
 
     .PARAMETER MinimumSavingMB
-        Der Lauf wird nur als erfolgreich gewertet, wenn mindestens so viel
-        eingespart wurde. Rein informativ fuer den Report.
+        The run is only considered worthwhile if at least this much was saved.
+        Informational for the report.
 
     .PARAMETER UnlockTimeoutSeconds
-        Wartezeit, bis eine noch bestehende Sperre auf der Containerdatei
-        verschwindet. Direkt nach einem Dismount haelt Windows das Handle
-        kurzzeitig weiter. 0 = nicht warten.
+        How long to wait for a remaining lock on the container file to
+        disappear. Right after a dismount Windows may keep the handle for a
+        moment. 0 = do not wait.
 
     .EXAMPLE
         Optimize-FslContainer -Path D:\FSLogix\Profile_jdoe.vhdx -Mode Full
@@ -62,7 +60,7 @@ function Optimize-FslContainer {
         Get-FslContainer -Path \\fs01\fslogix$ | Optimize-FslContainer -Mode Quick
 
     .OUTPUTS
-        PSCustomObject vom Typ FSLogix.CompactionResult.
+        PSCustomObject of type FSLogix.CompactionResult.
     #>
     [CmdletBinding(SupportsShouldProcess, ConfirmImpact = 'Medium')]
     [OutputType([PSCustomObject])]
@@ -92,46 +90,46 @@ function Optimize-FslContainer {
         $containerName = Split-Path $Path -Leaf
 
         if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) {
-            throw "Container nicht gefunden: '$Path'"
+            throw "Container not found: '$Path'"
         }
 
-        # Nach einem Dismount gibt Windows das Handle nicht immer sofort frei -
-        # ein kurzer Moment Geduld verhindert einen unnoetigen Abbruch direkt
-        # nach der Bereinigung.
+        # After a dismount Windows does not always release the handle straight
+        # away - a short moment of patience avoids a needless abort right after
+        # the cleanup.
         if (-not (Wait-FslContainerUnlocked -Path $Path -TimeoutSeconds $UnlockTimeoutSeconds)) {
-            throw "Container '$Path' ist gesperrt (Benutzer angemeldet?) - Kompaktierung abgebrochen."
+            throw "Container '$Path' is locked (user signed in?) - compaction aborted."
         }
 
         $sizeBefore = (Get-Item -LiteralPath $Path).Length
 
         $result = [PSCustomObject]@{
-            PSTypeName         = 'FSLogix.CompactionResult'
-            Path               = $Path
-            Mode               = $Mode
-            Method             = $null
-            SizeBeforeBytes    = $sizeBefore
-            SizeAfterBytes     = $sizeBefore
-            SavedBytes         = 0L
-            SavedFriendly      = '0 B'
-            SavedPercent       = 0.0
-            Success            = $false
-            Skipped            = $false
-            Error              = $null
-            DurationSeconds    = 0.0
+            PSTypeName      = 'FSLogix.CompactionResult'
+            Path            = $Path
+            Mode            = $Mode
+            Method          = $null
+            SizeBeforeBytes = $sizeBefore
+            SizeAfterBytes  = $sizeBefore
+            SavedBytes      = 0L
+            SavedFriendly   = '0 B'
+            SavedPercent    = 0.0
+            Success         = $false
+            Skipped         = $false
+            Error           = $null
+            DurationSeconds = 0.0
         }
 
-        if (-not $PSCmdlet.ShouldProcess($Path, "Kompaktieren (Modus $Mode)")) {
+        if (-not $PSCmdlet.ShouldProcess($Path, "Compact (mode $Mode)")) {
             $result.Skipped = $true
             return $result
         }
 
-        # Feste Datentraeger koennen nicht schrumpfen - Zeit sparen, wenn wir
-        # den Typ ueberhaupt ermitteln koennen (setzt das Hyper-V-Modul voraus).
+        # Fixed disks cannot shrink - save the time when we are able to
+        # determine the type at all (requires the Hyper-V module).
         $diskType = Get-FslVirtualDiskType -Path $Path
         if ($diskType -eq 'Fixed') {
-            Write-FslLog -Message 'Fester Datentraeger - Kompaktierung uebersprungen.' -Level Warning -Container $containerName
+            Write-FslLog -Message 'Fixed virtual disk - compaction skipped.' -Level Warning -Container $containerName
             $result.Skipped = $true
-            $result.Error = 'Fixed VHD/VHDX kann nicht kompaktiert werden.'
+            $result.Error = 'A fixed VHD/VHDX cannot be compacted.'
             return $result
         }
 
@@ -149,7 +147,7 @@ function Optimize-FslContainer {
             } else {
                 $result.Method = 'DiskPart'
                 if ($Mode -eq 'Retrim') {
-                    throw "Modus 'Retrim' wird von diskpart nicht unterstuetzt - Hyper-V-Modul erforderlich."
+                    throw "Mode 'Retrim' is not supported by diskpart - the Hyper-V module is required."
                 }
                 Invoke-FslDiskPartCompact -Path $Path
             }
@@ -157,7 +155,7 @@ function Optimize-FslContainer {
             $result.Success = $true
         } catch {
             $result.Error = $_.Exception.Message
-            Write-FslLog -Message ("Kompaktierung fehlgeschlagen: {0}" -f $_.Exception.Message) -Level Error -Container $containerName
+            Write-FslLog -Message ("Compaction failed: {0}" -f $_.Exception.Message) -Level Error -Container $containerName
         } finally {
             $stopwatch.Stop()
             $result.DurationSeconds = [Math]::Round($stopwatch.Elapsed.TotalSeconds, 1)
@@ -171,14 +169,14 @@ function Optimize-FslContainer {
 
         if ($result.Success) {
             Write-FslLog -Level Info -Container $containerName -Message (
-                "Kompaktiert ({0}/{1}): {2} -> {3}, freigegeben {4} ({5} %) in {6} s." -f
+                "Compacted ({0}/{1}): {2} -> {3}, reclaimed {4} ({5} %) in {6} s." -f
                     $result.Method, $Mode,
                     (Format-FslByteSize $sizeBefore), (Format-FslByteSize $sizeAfter),
                     $result.SavedFriendly, $result.SavedPercent, $result.DurationSeconds)
 
             if ($MinimumSavingMB -gt 0 -and $result.SavedBytes -lt ($MinimumSavingMB * 1MB)) {
                 Write-FslLog -Level Verbose -Container $containerName -Message (
-                    "Einsparung unter Schwellwert von {0} MB." -f $MinimumSavingMB)
+                    "Saving below the threshold of {0} MB." -f $MinimumSavingMB)
             }
         }
 
@@ -189,16 +187,15 @@ function Optimize-FslContainer {
 function Wait-FslContainerUnlocked {
     <#
     .SYNOPSIS
-        Wartet, bis die Containerdatei nicht mehr exklusiv gesperrt ist.
+        Waits until the container file is no longer exclusively locked.
 
     .DESCRIPTION
-        Unmittelbar nach Dismount-DiskImage kann der Volume-Manager die Datei
-        noch fuer den Bruchteil einer Sekunde bis zu einigen Sekunden halten.
-        Ein sofortiges 'compact vdisk' schlaegt dann fehl, obwohl niemand
-        angemeldet ist.
+        Directly after Dismount-DiskImage the volume manager may hold the file
+        for anything from a fraction of a second to a few seconds. An immediate
+        'compact vdisk' would then fail even though nobody is signed in.
 
     .OUTPUTS
-        $true, sobald die Datei frei ist; $false nach Ablauf der Wartezeit.
+        $true as soon as the file is free; $false once the timeout expires.
     #>
     [CmdletBinding()]
     [OutputType([bool])]
@@ -214,7 +211,7 @@ function Wait-FslContainerUnlocked {
     if ($TimeoutSeconds -le 0) { return $false }
 
     $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
-    Write-FslLog -Message 'Container noch gesperrt - warte auf Freigabe...' -Level Verbose -Container (Split-Path $Path -Leaf)
+    Write-FslLog -Message 'Container still locked - waiting for release...' -Level Verbose -Container (Split-Path $Path -Leaf)
 
     while ((Get-Date) -lt $deadline) {
         Start-Sleep -Seconds 1
@@ -227,17 +224,17 @@ function Wait-FslContainerUnlocked {
 function Invoke-FslVolumeRetrim {
     <#
     .SYNOPSIS
-        Meldet freie Bloecke des Gastdateisystems an die virtuelle Platte (UNMAP).
+        Reports free blocks of the guest file system to the virtual disk (UNMAP).
 
     .DESCRIPTION
-        Muss auf dem noch eingebundenen, schreibbaren Container laufen - also
-        vor dem Abhaengen. Ohne diesen Schritt kann eine anschliessende
-        Quick-Kompaktierung praktisch nichts freigeben, weil die VHDX-Schicht
-        die geloeschten Bereiche noch fuer belegt haelt.
+        Must run against the still-mounted, writable container - that is,
+        before the dismount. Without this step a subsequent quick compaction
+        can reclaim almost nothing, because the VHDX layer still considers the
+        deleted ranges to be in use.
 
-        SlabConsolidate/Defrag sind bewusst optional: sie verschieben Daten
-        innerhalb des Containers und lassen die Datei dabei kurzzeitig weiter
-        wachsen. Auf knappen Volumes ist das unerwuenscht.
+        SlabConsolidate/Defrag are deliberately optional: they move data around
+        inside the container and can make the file grow temporarily. On tight
+        volumes that is undesirable.
     #>
     [CmdletBinding(SupportsShouldProcess)]
     param(
@@ -256,10 +253,10 @@ function Invoke-FslVolumeRetrim {
         $containerName = Split-Path $MountedContainer.Path -Leaf
 
         if ($MountedContainer.ReadOnly) {
-            Write-FslLog -Message 'Retrim uebersprungen - Container schreibgeschuetzt eingebunden.' -Level Verbose -Container $containerName
+            Write-FslLog -Message 'Retrim skipped - container mounted read-only.' -Level Verbose -Container $containerName
             return
         }
-        if (-not $PSCmdlet.ShouldProcess($MountedContainer.Path, 'Retrim im Container ausfuehren')) { return }
+        if (-not $PSCmdlet.ShouldProcess($MountedContainer.Path, 'Run retrim inside the container')) { return }
 
         try {
             $volume = Get-Partition -DiskNumber $MountedContainer.DiskNumber -PartitionNumber $MountedContainer.PartitionNumber -ErrorAction Stop |
@@ -270,11 +267,11 @@ function Invoke-FslVolumeRetrim {
             if ($Defragment)      { $optimizeParams['Defrag'] = $true }
 
             $volume | Optimize-Volume @optimizeParams
-            Write-FslLog -Message 'Retrim abgeschlossen.' -Level Verbose -Container $containerName
+            Write-FslLog -Message 'Retrim completed.' -Level Verbose -Container $containerName
         } catch {
-            # Nicht fatal: die Full-Kompaktierung findet freie Bloecke auch ohne
-            # Retrim, nur langsamer.
-            Write-FslLog -Message ("Retrim nicht moeglich: {0}" -f $_.Exception.Message) -Level Warning -Container $containerName
+            # Not fatal: a full compaction finds free blocks without a retrim
+            # too, just more slowly.
+            Write-FslLog -Message ("Retrim not possible: {0}" -f $_.Exception.Message) -Level Warning -Container $containerName
         }
     }
 }
@@ -282,14 +279,13 @@ function Invoke-FslVolumeRetrim {
 function Invoke-FslOptimizeVhd {
     <#
     .SYNOPSIS
-        Kompaktiert ueber das Hyper-V-Cmdlet Optimize-VHD.
+        Compacts through the Hyper-V cmdlet Optimize-VHD.
 
     .DESCRIPTION
-        Optimize-VHD verlangt, dass der Datentraeger abgehaengt oder
-        schreibgeschuetzt eingebunden ist. Der Modus 'Full' setzt zusaetzlich
-        eine schreibgeschuetzte Einbindung voraus, weil er das Gastdateisystem
-        nach Null-Bloecken durchsucht. Deshalb wird hier fuer Full/Retrim
-        explizit read-only eingebunden und danach wieder geloest.
+        Optimize-VHD requires the disk to be detached or attached read-only.
+        Mode 'Full' additionally requires a read-only attachment because it
+        scans the guest file system for zero blocks. Therefore Full/Retrim get
+        an explicit read-only mount which is released afterwards.
     #>
     [CmdletBinding()]
     param(
@@ -301,7 +297,7 @@ function Invoke-FslOptimizeVhd {
     )
 
     if (-not (Get-Command -Name 'Optimize-VHD' -ErrorAction SilentlyContinue)) {
-        throw "Optimize-VHD nicht verfuegbar. Hyper-V-PowerShell-Modul installieren oder -Method DiskPart verwenden."
+        throw "Optimize-VHD is not available. Install the Hyper-V PowerShell module or use -Method DiskPart."
     }
 
     $needsReadOnlyMount = $Mode -in 'Full', 'Retrim'
@@ -324,12 +320,12 @@ function Invoke-FslOptimizeVhd {
 function Invoke-FslDiskPartCompact {
     <#
     .SYNOPSIS
-        Kompaktiert ueber diskpart - Fallback ohne Hyper-V-Modul.
+        Compacts through diskpart - the fallback without the Hyper-V module.
 
     .DESCRIPTION
-        Auf Dateiservern ist das Hyper-V-PowerShell-Modul selten installiert.
-        diskpart gehoert dagegen zum Windows-Grundbestand und beherrscht
-        'compact vdisk' fuer dynamisch wachsende VHD und VHDX.
+        File servers rarely have the Hyper-V PowerShell module installed.
+        diskpart on the other hand ships with Windows and supports
+        'compact vdisk' for dynamically expanding VHD and VHDX.
     #>
     [CmdletBinding()]
     param(
@@ -339,7 +335,7 @@ function Invoke-FslDiskPartCompact {
 
     $diskpart = Get-Command -Name 'diskpart.exe' -CommandType Application -ErrorAction SilentlyContinue
     if (-not $diskpart) {
-        throw 'diskpart.exe nicht gefunden.'
+        throw 'diskpart.exe not found.'
     }
 
     $scriptFile = Join-Path -Path ([System.IO.Path]::GetTempPath()) -ChildPath ('fslcompact_{0}.txt' -f ([guid]::NewGuid().ToString('N')))
@@ -353,23 +349,23 @@ function Invoke-FslDiskPartCompact {
     ) -join [Environment]::NewLine
 
     try {
-        # ASCII: diskpart interpretiert UTF-8-BOM-Dateien nicht zuverlaessig.
+        # ASCII: diskpart does not reliably handle UTF-8 BOM script files.
         Set-Content -LiteralPath $scriptFile -Value $script -Encoding ASCII -ErrorAction Stop
 
         $output = & $diskpart.Source /s $scriptFile 2>&1
         $exitCode = $LASTEXITCODE
         $outputText = ($output | Out-String).Trim()
 
-        Write-FslLog -Message ("diskpart-Ausgabe: {0}" -f ($outputText -replace '\s+', ' ')) -Level Debug
+        Write-FslLog -Message ("diskpart output: {0}" -f ($outputText -replace '\s+', ' ')) -Level Debug
 
         if ($exitCode -ne 0) {
-            throw "diskpart endete mit Exit-Code $exitCode. Ausgabe: $outputText"
+            throw "diskpart exited with code $exitCode. Output: $outputText"
         }
         if ($outputText -match 'DiskPart has encountered an error|DiskPart hat einen Fehler') {
-            throw "diskpart meldete einen Fehler. Ausgabe: $outputText"
+            throw "diskpart reported an error. Output: $outputText"
         }
     } finally {
-        # Der Datentraeger bleibt sonst haengen, falls compact abbricht.
+        # Otherwise the disk stays attached if compact aborts midway.
         Dismount-DiskImage -ImagePath $Path -ErrorAction SilentlyContinue | Out-Null
 
         if (Test-Path -LiteralPath $scriptFile) {
@@ -381,12 +377,12 @@ function Invoke-FslDiskPartCompact {
 function Get-FslVirtualDiskType {
     <#
     .SYNOPSIS
-        Ermittelt, ob eine VHD/VHDX dynamisch, fest oder differenzierend ist.
+        Determines whether a VHD/VHDX is dynamic, fixed or differencing.
 
     .DESCRIPTION
-        Nutzt Get-VHD, falls das Hyper-V-Modul vorhanden ist. Ohne das Modul
-        wird 'Unknown' zurueckgegeben - die Kompaktierung wird dann trotzdem
-        versucht, sie ist bei festen Datentraegern lediglich wirkungslos.
+        Uses Get-VHD when the Hyper-V module is present. Without the module
+        'Unknown' is returned - compaction is then attempted anyway, it is
+        simply ineffective on fixed disks.
     #>
     [CmdletBinding()]
     [OutputType([string])]
@@ -402,7 +398,7 @@ function Get-FslVirtualDiskType {
     try {
         return [string](Get-VHD -Path $Path -ErrorAction Stop).VhdType
     } catch {
-        Write-FslLog -Message ("VHD-Typ nicht ermittelbar: {0}" -f $_.Exception.Message) -Level Debug
+        Write-FslLog -Message ("Could not determine VHD type: {0}" -f $_.Exception.Message) -Level Debug
         return 'Unknown'
     }
 }

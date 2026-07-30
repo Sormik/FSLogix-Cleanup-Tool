@@ -1,12 +1,12 @@
 function Get-FslItemInfo {
     <#
     .SYNOPSIS
-        Liefert FileInfo/DirectoryInfo fuer einen Pfad - long-path-sicher.
+        Returns FileInfo/DirectoryInfo for a path - long-path safe.
 
     .DESCRIPTION
-        Bewusst ueber die .NET-APIs statt Get-Item, weil der FileSystem-Provider
-        von Windows PowerShell 5.1 das \\?\-Praefix nicht unterstuetzt.
-        Gibt $null zurueck, wenn der Pfad nicht existiert.
+        Deliberately uses the .NET APIs instead of Get-Item, because the
+        Windows PowerShell 5.1 FileSystem provider does not understand the
+        \\?\ prefix. Returns $null when the path does not exist.
     #>
     [CmdletBinding()]
     param(
@@ -23,7 +23,7 @@ function Get-FslItemInfo {
         $dir = [System.IO.DirectoryInfo]::new($long)
         if ($dir.Exists) { return $dir }
     } catch {
-        Write-FslLog -Message ("Pfad nicht lesbar '{0}': {1}" -f $Path, $_.Exception.Message) -Level Debug
+        Write-FslLog -Message ("Path not readable '{0}': {1}" -f $Path, $_.Exception.Message) -Level Debug
     }
 
     $null
@@ -32,7 +32,7 @@ function Get-FslItemInfo {
 function Clear-FslReadOnlyAttribute {
     <#
     .SYNOPSIS
-        Entfernt ReadOnly/Hidden/System von einem Element, damit es geloescht werden kann.
+        Clears ReadOnly/Hidden/System so the item can be deleted.
     #>
     [CmdletBinding()]
     param(
@@ -48,7 +48,7 @@ function Clear-FslReadOnlyAttribute {
         try {
             $Item.Attributes = $Item.Attributes -band (-bnot $blocking)
         } catch {
-            Write-FslLog -Message ("Attribute nicht zuruecksetzbar '{0}': {1}" -f $Item.FullName, $_.Exception.Message) -Level Debug
+            Write-FslLog -Message ("Cannot reset attributes on '{0}': {1}" -f $Item.FullName, $_.Exception.Message) -Level Debug
         }
     }
 }
@@ -56,12 +56,13 @@ function Clear-FslReadOnlyAttribute {
 function Test-FslIsReparsePoint {
     <#
     .SYNOPSIS
-        Prueft, ob ein Element ein Reparse Point (Junction/Symlink) ist.
+        Tests whether an item is a reparse point (junction/symlink).
 
     .DESCRIPTION
-        FSLogix legt fuer umgeleitete Ordner teilweise Junctions im Container an.
-        Diese duerfen niemals rekursiv durchlaufen werden - sonst loescht das Tool
-        die Daten am Ziel der Junction statt im Container.
+        FSLogix creates junctions inside the container for some redirected
+        folders. Those must never be traversed recursively - otherwise the tool
+        would delete the data at the junction target instead of inside the
+        container.
     #>
     [CmdletBinding()]
     [OutputType([bool])]
@@ -76,22 +77,21 @@ function Test-FslIsReparsePoint {
 function Measure-FslDirectorySize {
     <#
     .SYNOPSIS
-        Ermittelt Groesse und Dateianzahl eines Verzeichnisbaums.
+        Determines size and file count of a directory tree.
 
     .DESCRIPTION
-        Bewusst ein eigener Durchlauf statt SearchOption.AllDirectories, aus
-        zwei Gruenden:
+        Deliberately walks the tree manually instead of using
+        SearchOption.AllDirectories, for two reasons:
 
-          - AllDirectories folgt Reparse Points. Der Report wuerde dadurch
-            Daten mitzaehlen, die ausserhalb des Containers liegen und die
-            spaeter gar nicht geloescht werden (Remove-FslFileSystemItem
-            entfernt Junctions nur als Link).
-          - AllDirectories bricht die gesamte Aufzaehlung beim ersten
-            unlesbaren Unterverzeichnis ab. Hier wird stattdessen pro
-            Verzeichnis abgefangen und weitergezaehlt.
+          - AllDirectories follows reparse points. The report would count data
+            that lives outside the container and is never actually deleted
+            (Remove-FslFileSystemItem removes junctions as a link only).
+          - AllDirectories aborts the whole enumeration on the first
+            unreadable subdirectory. Here failures are caught per directory and
+            counting continues.
 
     .OUTPUTS
-        PSCustomObject mit Bytes und FileCount.
+        PSCustomObject with Bytes and FileCount.
     #>
     [CmdletBinding()]
     param(
@@ -123,13 +123,13 @@ function Measure-FslDirectorySize {
             foreach ($file in [System.IO.Directory]::EnumerateFiles($current)) {
                 try {
                     $info = [System.IO.FileInfo]::new($file)
-                    # Harte Links/Symlinks auf Dateien zaehlen nicht mit.
+                    # Hard links / file symlinks are not counted.
                     if (-not (Test-FslIsReparsePoint -Item $info)) {
                         $bytes += $info.Length
                         $count++
                     }
                 } catch {
-                    Write-FslLog -Message ("Groesse nicht lesbar '{0}'" -f (Get-FslNormalPath $file)) -Level Debug
+                    Write-FslLog -Message ("Size not readable for '{0}'" -f (Get-FslNormalPath $file)) -Level Debug
                 }
             }
 
@@ -139,7 +139,7 @@ function Measure-FslDirectorySize {
                 $pending.Push($directory)
             }
         } catch {
-            Write-FslLog -Message ("Verzeichnis nicht lesbar '{0}': {1}" -f (Get-FslNormalPath $current), $_.Exception.Message) -Level Debug
+            Write-FslLog -Message ("Directory not readable '{0}': {1}" -f (Get-FslNormalPath $current), $_.Exception.Message) -Level Debug
         }
     }
 
@@ -149,13 +149,13 @@ function Measure-FslDirectorySize {
 function Remove-FslDirectoryWithRobocopy {
     <#
     .SYNOPSIS
-        Letzte Rettung fuer widerspenstige Verzeichnisbaeume.
+        Last resort for stubborn directory trees.
 
     .DESCRIPTION
-        Robocopy spiegelt ein leeres Verzeichnis auf das Ziel (/MIR) und entfernt
-        dabei alle Inhalte. Robocopy nutzt intern die erweiterten Pfad-APIs und
-        kommt daher mit Pfaden ueber MAX_PATH sowie mit sehr tiefen Baeumen
-        zurecht, an denen .NET-Rekursion scheitert.
+        Robocopy mirrors an empty directory onto the target (/MIR), removing
+        all of its content. Robocopy uses the extended path APIs internally and
+        therefore copes with paths beyond MAX_PATH and with very deep trees
+        where .NET recursion fails.
     #>
     [CmdletBinding()]
     [OutputType([bool])]
@@ -166,7 +166,7 @@ function Remove-FslDirectoryWithRobocopy {
 
     $robocopy = Get-Command -Name 'robocopy.exe' -CommandType Application -ErrorAction SilentlyContinue
     if (-not $robocopy) {
-        Write-FslLog -Message 'robocopy.exe nicht gefunden - Fallback nicht moeglich.' -Level Debug
+        Write-FslLog -Message 'robocopy.exe not found - fallback unavailable.' -Level Debug
         return $false
     }
 
@@ -179,16 +179,16 @@ function Remove-FslDirectoryWithRobocopy {
         $output = & $robocopy.Source @arguments 2>&1
         $exitCode = $LASTEXITCODE
 
-        # Robocopy: Exit Codes < 8 sind Erfolg bzw. Hinweise, >= 8 sind Fehler.
+        # Robocopy: exit codes below 8 are success or informational, 8+ are errors.
         if ($exitCode -ge 8) {
-            Write-FslLog -Message ("Robocopy-Fallback fehlgeschlagen (Exit {0}) fuer '{1}': {2}" -f $exitCode, $target, ($output -join ' ')) -Level Debug
+            Write-FslLog -Message ("Robocopy fallback failed (exit {0}) for '{1}': {2}" -f $exitCode, $target, ($output -join ' ')) -Level Debug
             return $false
         }
 
         [System.IO.Directory]::Delete((Get-FslLongPath -Path $target), $true)
         return $true
     } catch {
-        Write-FslLog -Message ("Robocopy-Fallback fehlgeschlagen fuer '{0}': {1}" -f $target, $_.Exception.Message) -Level Debug
+        Write-FslLog -Message ("Robocopy fallback failed for '{0}': {1}" -f $target, $_.Exception.Message) -Level Debug
         return $false
     } finally {
         if (Test-Path -LiteralPath $emptyDir) {
@@ -200,22 +200,23 @@ function Remove-FslDirectoryWithRobocopy {
 function Remove-FslFileSystemItem {
     <#
     .SYNOPSIS
-        Loescht eine Datei oder einen kompletten Verzeichnisbaum robust.
+        Robustly deletes a file or a whole directory tree.
 
     .DESCRIPTION
-        Eskalationskette:
-          1. Direktes Loeschen ueber die .NET-API (mit \\?\-Praefix).
-          2. Attribute (ReadOnly/Hidden/System) rekursiv entfernen, erneut versuchen.
-          3. Robocopy-/MIR-Fallback fuer Pfadlaengen- und Tiefenprobleme.
-        Reparse Points werden immer nur als Link entfernt, niemals verfolgt.
+        Escalation chain:
+          1. Direct delete via the .NET API (with \\?\ prefix).
+          2. Clear ReadOnly/Hidden/System recursively, then retry.
+          3. Robocopy /MIR fallback for path length and depth problems.
+
+        Reparse points are always removed as a link only, never followed.
 
     .OUTPUTS
-        PSCustomObject mit Success, Bytes, FileCount, Path und Error.
+        PSCustomObject with Success, Bytes, FileCount, Path and Error.
 
     .NOTES
-        ConfirmImpact ist bewusst 'Low': die Rueckfrage gehoert auf Container-
-        Ebene (Clear-FslContainer), nicht auf jede einzelne Datei. -WhatIf
-        wirkt hier trotzdem und liefert die Groessenabschaetzung.
+        ConfirmImpact is deliberately 'Low': the confirmation prompt belongs on
+        the container level (Clear-FslContainer), not on every single file.
+        -WhatIf still works here and yields the size estimate.
     #>
     [CmdletBinding(SupportsShouldProcess, ConfirmImpact = 'Low')]
     param(
@@ -249,9 +250,9 @@ function Remove-FslFileSystemItem {
         $result.FileCount = $size.FileCount
     }
 
-    if (-not $PSCmdlet.ShouldProcess($normalPath, 'Loeschen')) {
-        # WhatIf/-Confirm:Nein - Groesse ist bereits ermittelt und wird
-        # als "wuerde freigegeben" gemeldet, geloescht wird nichts.
+    if (-not $PSCmdlet.ShouldProcess($normalPath, 'Delete')) {
+        # -WhatIf / declined confirmation: the size has already been measured
+        # and is reported as "would be freed"; nothing is deleted.
         $result.Success = $true
         return $result
     }
@@ -263,7 +264,7 @@ function Remove-FslFileSystemItem {
         Clear-FslReadOnlyAttribute -Item $item
 
         if ($isDirectory) {
-            # Bei Junctions/Symlinks nur den Link entfernen (recursive = $false).
+            # For junctions/symlinks remove only the link (recursive = $false).
             [System.IO.Directory]::Delete($longPath, (-not $isReparse))
         } else {
             [System.IO.File]::Delete($longPath)
@@ -272,11 +273,11 @@ function Remove-FslFileSystemItem {
         $result.Success = $true
         return $result
     } catch {
-        Write-FslLog -Message ("Direktes Loeschen fehlgeschlagen '{0}': {1}" -f $normalPath, $_.Exception.Message) -Level Debug
+        Write-FslLog -Message ("Direct delete failed for '{0}': {1}" -f $normalPath, $_.Exception.Message) -Level Debug
     }
 
     if ($isDirectory -and -not $isReparse) {
-        # Zweiter Versuch: blockierende Attribute im gesamten Baum entfernen.
+        # Second attempt: clear blocking attributes across the whole tree.
         try {
             foreach ($entry in [System.IO.Directory]::EnumerateFileSystemEntries($longPath, '*', [System.IO.SearchOption]::AllDirectories)) {
                 $entryInfo = Get-FslItemInfo -Path $entry
@@ -286,7 +287,7 @@ function Remove-FslFileSystemItem {
             $result.Success = $true
             return $result
         } catch {
-            Write-FslLog -Message ("Loeschen nach Attributbereinigung fehlgeschlagen '{0}': {1}" -f $normalPath, $_.Exception.Message) -Level Debug
+            Write-FslLog -Message ("Delete after attribute reset failed for '{0}': {1}" -f $normalPath, $_.Exception.Message) -Level Debug
         }
 
         if (Remove-FslDirectoryWithRobocopy -Path $normalPath) {
@@ -298,20 +299,19 @@ function Remove-FslFileSystemItem {
     $result.Success = $false
     $result.Bytes = 0L
     $result.FileCount = 0L
-    $result.Error = "Element konnte nicht geloescht werden: $normalPath"
+    $result.Error = "Item could not be deleted: $normalPath"
     $result
 }
 
 function Remove-FslEmptyDirectory {
     <#
     .SYNOPSIS
-        Entfernt leere Verzeichnisse von innen nach aussen.
+        Removes empty directories from the inside out.
 
     .DESCRIPTION
-        Wird nach einer altersbasierten Bereinigung benoetigt: dort bleiben
-        leere Ordnerhuellen zurueck, die zwar kaum Platz kosten, aber die
-        Profilstruktur unnoetig aufblaehen. Das Wurzelverzeichnis selbst
-        bleibt immer bestehen.
+        Needed after an age-based cleanup: it leaves behind empty directory
+        shells that cost almost no space but needlessly bloat the profile
+        structure. The root directory itself is always kept.
     #>
     [CmdletBinding(SupportsShouldProcess)]
     param(
@@ -339,17 +339,18 @@ function Remove-FslEmptyDirectory {
 
     if (-not $KeepRoot) {
         try {
-            # Lazy pruefen statt alles einzulesen - Profilordner koennen sehr breit sein.
+            # Check lazily instead of materializing everything - profile
+            # directories can be very wide.
             $enumerator = [System.IO.Directory]::EnumerateFileSystemEntries($longPath).GetEnumerator()
             try   { $hasEntries = $enumerator.MoveNext() }
             finally { $enumerator.Dispose() }
 
-            if (-not $hasEntries -and $PSCmdlet.ShouldProcess((Get-FslNormalPath $Path), 'Leeres Verzeichnis entfernen')) {
+            if (-not $hasEntries -and $PSCmdlet.ShouldProcess((Get-FslNormalPath $Path), 'Remove empty directory')) {
                 [System.IO.Directory]::Delete($longPath, $false)
                 $removed++
             }
         } catch {
-            Write-FslLog -Message ("Leeres Verzeichnis nicht entfernbar '{0}': {1}" -f (Get-FslNormalPath $Path), $_.Exception.Message) -Level Debug
+            Write-FslLog -Message ("Cannot remove empty directory '{0}': {1}" -f (Get-FslNormalPath $Path), $_.Exception.Message) -Level Debug
         }
     }
 

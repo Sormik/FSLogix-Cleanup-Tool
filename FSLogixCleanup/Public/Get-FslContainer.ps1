@@ -1,36 +1,35 @@
 function Get-FslContainer {
     <#
     .SYNOPSIS
-        Findet FSLogix Container (VHD/VHDX) und liefert Metadaten dazu.
+        Finds FSLogix containers (VHD/VHDX) and returns metadata about them.
 
     .DESCRIPTION
-        Durchsucht einen Freigabe- oder Ordnerpfad nach Profile- und
-        Office-Containern. FSLogix legt die Container ueblicherweise unter
-            <Share>\<SID>_<Benutzer>\Profile_<Benutzer>.vhdx        (Standard)
-            <Share>\<Benutzer>_<SID>\Profile_<Benutzer>.vhdx        (FlipFlopProfileDirectoryName = 1)
-        ab; Office-Container heissen entsprechend ODFC_<Benutzer>.vhdx.
+        Scans a share or folder for profile and Office containers. FSLogix
+        normally stores them as
+            <Share>\<SID>_<user>\Profile_<user>.vhdx        (default)
+            <Share>\<user>_<SID>\Profile_<user>.vhdx        (FlipFlopProfileDirectoryName = 1)
+        Office containers are named ODFC_<user>.vhdx accordingly.
 
-        Zusaetzlich wird geprueft, ob der Container aktuell exklusiv gesperrt ist
-        (= Benutzer angemeldet). Gesperrte Container duerfen niemals bearbeitet
-        werden - ein Schreibzugriff waehrend einer aktiven Sitzung fuehrt zu
-        Profilkorruption.
+        Each container is also checked for an exclusive lock (= user signed
+        in). Locked containers must never be processed - writing to one during
+        an active session corrupts the profile.
 
     .PARAMETER Path
-        Wurzelverzeichnis der Container-Freigabe oder direkter Pfad zu einer
-        VHD/VHDX-Datei. Mehrere Pfade sind zulaessig.
+        Root directory of the container share, or the direct path to a
+        VHD/VHDX file. Multiple paths are allowed.
 
     .PARAMETER ContainerType
-        Filtert auf Profile-Container, Office-Container (ODFC) oder beides.
+        Filter on profile containers, Office containers (ODFC) or both.
 
     .PARAMETER Depth
-        Suchtiefe unterhalb von -Path. Standard 2 (Share -> Benutzerordner -> Datei).
+        Search depth below -Path. Default 2 (share -> user folder -> file).
 
     .PARAMETER IncludeLocked
-        Gibt auch Container zurueck, die aktuell in Benutzung sind. Ohne diesen
-        Schalter werden sie uebersprungen und im Verbose-Log vermerkt.
+        Also return containers that are currently in use. Without this switch
+        they are skipped and noted in the verbose log.
 
     .PARAMETER MinimumSizeMB
-        Ignoriert Container unterhalb dieser Groesse (Standard 0 = alle).
+        Ignore containers smaller than this (default 0 = all).
 
     .EXAMPLE
         Get-FslContainer -Path \\fileserver\fslogix$ -ContainerType Profile
@@ -64,14 +63,14 @@ function Get-FslContainer {
     process {
         foreach ($currentPath in $Path) {
             if (-not (Test-Path -LiteralPath $currentPath)) {
-                Write-FslLog -Message ("Pfad nicht erreichbar: '{0}'" -f $currentPath) -Level Warning
+                Write-FslLog -Message ("Path not reachable: '{0}'" -f $currentPath) -Level Warning
                 continue
             }
 
             $files = if (Test-Path -LiteralPath $currentPath -PathType Leaf) {
                 @(Get-Item -LiteralPath $currentPath)
             } else {
-                Write-FslLog -Message ("Suche Container unter '{0}' (Tiefe {1})..." -f $currentPath, $Depth) -Level Verbose
+                Write-FslLog -Message ("Scanning for containers below '{0}' (depth {1})..." -f $currentPath, $Depth) -Level Verbose
                 @(Get-ChildItem -LiteralPath $currentPath -Recurse -Depth $Depth -File -Force -ErrorAction SilentlyContinue |
                     Where-Object { $_.Extension -in '.vhd', '.vhdx' })
             }
@@ -89,7 +88,7 @@ function Get-FslContainer {
                 $isLocked = Test-FslContainerLocked -Path $file.FullName
 
                 if ($isLocked -and -not $IncludeLocked) {
-                    Write-FslLog -Message ("Uebersprungen (in Benutzung): '{0}'" -f $file.FullName) -Level Verbose
+                    Write-FslLog -Message ("Skipped (in use): '{0}'" -f $file.FullName) -Level Verbose
                     continue
                 }
 
@@ -114,13 +113,13 @@ function Get-FslContainer {
 function Test-FslContainerLocked {
     <#
     .SYNOPSIS
-        Prueft, ob eine Container-Datei exklusiv gesperrt ist.
+        Tests whether a container file is exclusively locked.
 
     .DESCRIPTION
-        Ein angemeldeter Benutzer haelt seinen Container mit exklusivem
-        Schreibzugriff offen. Der Versuch, die Datei mit FileShare.None zu
-        oeffnen, ist der zuverlaessigste Test dafuer - er kostet keine
-        Wartezeit und veraendert die Datei nicht.
+        A signed-in user holds their container open with exclusive write
+        access. Trying to open the file with FileShare.None is the most
+        reliable test for that - it costs no wait time and does not modify the
+        file.
     #>
     [CmdletBinding()]
     [OutputType([bool])]
@@ -140,9 +139,9 @@ function Test-FslContainerLocked {
     } catch [System.IO.IOException] {
         return $true
     } catch [System.UnauthorizedAccessException] {
-        # Keine Berechtigung ist kein Lock, aber eine Bearbeitung ist trotzdem
-        # nicht moeglich - defensiv als "gesperrt" behandeln.
-        Write-FslLog -Message ("Kein Schreibzugriff auf '{0}': {1}" -f $Path, $_.Exception.Message) -Level Warning
+        # Missing permission is not a lock, but processing is impossible either
+        # way - treat it defensively as "locked".
+        Write-FslLog -Message ("No write access to '{0}': {1}" -f $Path, $_.Exception.Message) -Level Warning
         return $true
     } finally {
         if ($stream) { $stream.Dispose() }
@@ -152,12 +151,12 @@ function Test-FslContainerLocked {
 function Get-FslUserNameFromPath {
     <#
     .SYNOPSIS
-        Leitet den Benutzernamen aus Container-Datei- bzw. Ordnernamen ab.
+        Derives the user name from the container file or folder name.
 
     .DESCRIPTION
-        Zuerst wird der Dateiname ausgewertet (Profile_<user>.vhdx), danach
-        der uebergeordnete Ordner in den beiden von FSLogix unterstuetzten
-        Varianten <SID>_<user> und <user>_<SID>.
+        The file name is evaluated first (Profile_<user>.vhdx), then the parent
+        folder in both layouts supported by FSLogix: <SID>_<user> and
+        <user>_<SID>.
     #>
     [CmdletBinding()]
     [OutputType([string])]

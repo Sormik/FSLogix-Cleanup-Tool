@@ -1,69 +1,68 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!--
-    Beispiel-Redirections.xml fuer FSLogix Profile Container.
+    Example Redirections.xml for FSLogix profile containers.
 
-    Wirkung: alle hier unter <Excludes> gelisteten Pfade werden NICHT in den
-    Container aufgenommen. Das FSLogix Cleanup Tool leitet daraus seine
-    Loeschregeln ab und entfernt Daten, die vor Einfuehrung dieser Datei
-    bereits im Container gelandet sind.
+    Effect: every path listed under <Excludes> is kept OUT of the container.
+    The FSLogix Cleanup Tool derives its delete rules from this file and removes
+    data that ended up in the container before this file existed.
 
-    Pfade sind relativ zu %USERPROFILE%.
-    Ein <Include> gewinnt immer gegen ein uebergeordnetes <Exclude>.
+    Paths are relative to %USERPROFILE%.
+    An <Include> always wins against a parent <Exclude>.
 
-    Attribut Copy am <Exclude>/<Include> steuert das Kopierverhalten von
-    FSLogix beim ersten Anmelden; fuer die Bereinigung ist es ohne Belang und
-    wird nur zur Information ausgewertet.
+    The Copy attribute on <Exclude>/<Include> controls what FSLogix copies on
+    first sign-in; it is irrelevant for the cleanup and only read for
+    information.
 
-    ExcludeCommonFolders ist eine Bitmaske:
+    ExcludeCommonFolders is a bit mask:
         1 = Contacts,  2 = Desktop,   4 = Documents, 8 = Links,
        16 = Music,    32 = Pictures, 64 = Videos
-    Beispiel: 4 + 32 + 64 = 100 schliesst Dokumente, Bilder und Videos aus.
+    Example: 4 + 32 + 64 = 100 excludes Documents, Pictures and Videos.
 -->
 <FrxProfileFolderRedirection ExcludeCommonFolders="0">
     <Excludes>
-        <!-- Temporaere Daten: nie sinnvoll im Container -->
+        <!-- Temporary data: never worth keeping in the container -->
         <Exclude Copy="0">AppData\Local\Temp</Exclude>
         <Exclude Copy="0">AppData\LocalLow\Temp</Exclude>
 
-        <!-- Browser-Caches: wachsen schnell auf mehrere GB -->
+        <!-- Browser caches: these grow into multiple GB quickly -->
         <Exclude Copy="0">AppData\Local\Microsoft\Windows\INetCache</Exclude>
         <Exclude Copy="0">AppData\Local\Microsoft\Edge\User Data\Default\Cache</Exclude>
         <Exclude Copy="0">AppData\Local\Google\Chrome\User Data\Default\Cache</Exclude>
         <Exclude Copy="0">AppData\Local\Mozilla\Firefox\Profiles</Exclude>
 
-        <!-- Teams (klassisch) -->
+        <!-- Teams (classic) -->
         <Exclude Copy="0">AppData\Roaming\Microsoft\Teams\Cache</Exclude>
         <Exclude Copy="0">AppData\Roaming\Microsoft\Teams\Code Cache</Exclude>
         <Exclude Copy="0">AppData\Roaming\Microsoft\Teams\GPUCache</Exclude>
         <Exclude Copy="0">AppData\Roaming\Microsoft\Teams\Service Worker</Exclude>
 
-        <!-- Fehlerberichte, Abstuerze, Shader -->
+        <!-- Error reports, crashes, shader caches -->
         <Exclude Copy="0">AppData\Local\Microsoft\Windows\WER</Exclude>
         <Exclude Copy="0">AppData\Local\CrashDumps</Exclude>
         <Exclude Copy="0">AppData\Local\D3DSCache</Exclude>
 
-        <!-- Paketcaches von Installern -->
+        <!-- Installer package caches -->
         <Exclude Copy="0">AppData\Local\Downloaded Installations</Exclude>
         <Exclude Copy="0">AppData\Local\Package Cache</Exclude>
 
-        <!-- Beispiel fuer eine Ausnahme innerhalb eines Ausschlusses -->
-        <Exclude Copy="0">AppData\Local\MeineAnwendung</Exclude>
+        <!-- Example of an exception inside an exclusion -->
+        <Exclude Copy="0">AppData\Local\MyApplication</Exclude>
     </Excludes>
 
     <Includes>
         <!--
-            Teams-Einstellungen erhalten, obwohl der uebergeordnete
-            Service-Worker-Ordner ausgeschlossen ist.
+            Keep Teams settings even though the parent service worker folder
+            is excluded.
         -->
         <Include Copy="0">AppData\Roaming\Microsoft\Teams\Service Worker\Database</Include>
 
         <!--
-            Firefox-Profile insgesamt ausgeschlossen, die Lesezeichen aber
-            behalten.
+            Firefox profiles are excluded as a whole, but the bookmarks are
+            kept.
         -->
         <Include Copy="0">AppData\Local\Mozilla\Firefox\Profiles\default\bookmarkbackups</Include>
 
-        <!-- Konfiguration einer sonst ausgeschlossenen Anwendung behalten -->
-        <Include Copy="0">AppData\Local\MeineAnwendung\config</Include>
+        <!-- Keep the configuration of an otherwise excluded application -->
+        <Include Copy="0">AppData\Local\MyApplication\config</Include>
     </Includes>
 </FrxProfileFolderRedirection>
