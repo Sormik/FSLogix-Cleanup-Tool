@@ -1,0 +1,19 @@
+# Laufzeitausgaben des Tools
+Logs/
+*.log
+
+# Reports
+FSLogixCleanup_*.csv
+FSLogixCleanup_*.json
+
+# Testartefakte
+*.vhd
+*.vhdx
+TestResults*.xml
+
+# Editor / OS
+.vs/
+.vscode/
+*.user
+Thumbs.db
+desktop.ini
