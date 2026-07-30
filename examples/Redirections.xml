@@ -1,0 +1,69 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+    Beispiel-Redirections.xml fuer FSLogix Profile Container.
+
+    Wirkung: alle hier unter <Excludes> gelisteten Pfade werden NICHT in den
+    Container aufgenommen. Das FSLogix Cleanup Tool leitet daraus seine
+    Loeschregeln ab und entfernt Daten, die vor Einfuehrung dieser Datei
+    bereits im Container gelandet sind.
+
+    Pfade sind relativ zu %USERPROFILE%.
+    Ein <Include> gewinnt immer gegen ein uebergeordnetes <Exclude>.
+
+    Attribut Copy am <Exclude>/<Include> steuert das Kopierverhalten von
+    FSLogix beim ersten Anmelden; fuer die Bereinigung ist es ohne Belang und
+    wird nur zur Information ausgewertet.
+
+    ExcludeCommonFolders ist eine Bitmaske:
+        1 = Contacts,  2 = Desktop,   4 = Documents, 8 = Links,
+       16 = Music,    32 = Pictures, 64 = Videos
+    Beispiel: 4 + 32 + 64 = 100 schliesst Dokumente, Bilder und Videos aus.
+-->
+<FrxProfileFolderRedirection ExcludeCommonFolders="0">
+    <Excludes>
+        <!-- Temporaere Daten: nie sinnvoll im Container -->
+        <Exclude Copy="0">AppData\Local\Temp</Exclude>
+        <Exclude Copy="0">AppData\LocalLow\Temp</Exclude>
+
+        <!-- Browser-Caches: wachsen schnell auf mehrere GB -->
+        <Exclude Copy="0">AppData\Local\Microsoft\Windows\INetCache</Exclude>
+        <Exclude Copy="0">AppData\Local\Microsoft\Edge\User Data\Default\Cache</Exclude>
+        <Exclude Copy="0">AppData\Local\Google\Chrome\User Data\Default\Cache</Exclude>
+        <Exclude Copy="0">AppData\Local\Mozilla\Firefox\Profiles</Exclude>
+
+        <!-- Teams (klassisch) -->
+        <Exclude Copy="0">AppData\Roaming\Microsoft\Teams\Cache</Exclude>
+        <Exclude Copy="0">AppData\Roaming\Microsoft\Teams\Code Cache</Exclude>
+        <Exclude Copy="0">AppData\Roaming\Microsoft\Teams\GPUCache</Exclude>
+        <Exclude Copy="0">AppData\Roaming\Microsoft\Teams\Service Worker</Exclude>
+
+        <!-- Fehlerberichte, Abstuerze, Shader -->
+        <Exclude Copy="0">AppData\Local\Microsoft\Windows\WER</Exclude>
+        <Exclude Copy="0">AppData\Local\CrashDumps</Exclude>
+        <Exclude Copy="0">AppData\Local\D3DSCache</Exclude>
+
+        <!-- Paketcaches von Installern -->
+        <Exclude Copy="0">AppData\Local\Downloaded Installations</Exclude>
+        <Exclude Copy="0">AppData\Local\Package Cache</Exclude>
+
+        <!-- Beispiel fuer eine Ausnahme innerhalb eines Ausschlusses -->
+        <Exclude Copy="0">AppData\Local\MeineAnwendung</Exclude>
+    </Excludes>
+
+    <Includes>
+        <!--
+            Teams-Einstellungen erhalten, obwohl der uebergeordnete
+            Service-Worker-Ordner ausgeschlossen ist.
+        -->
+        <Include Copy="0">AppData\Roaming\Microsoft\Teams\Service Worker\Database</Include>
+
+        <!--
+            Firefox-Profile insgesamt ausgeschlossen, die Lesezeichen aber
+            behalten.
+        -->
+        <Include Copy="0">AppData\Local\Mozilla\Firefox\Profiles\default\bookmarkbackups</Include>
+
+        <!-- Konfiguration einer sonst ausgeschlossenen Anwendung behalten -->
+        <Include Copy="0">AppData\Local\MeineAnwendung\config</Include>
+    </Includes>
+</FrxProfileFolderRedirection>

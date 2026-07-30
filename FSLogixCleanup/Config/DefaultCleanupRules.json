@@ -1,0 +1,225 @@
+{
+  "Schema": "1.0",
+  "Description": "Bekannte Cache- und Temp-Pfade, die FSLogix nicht selbst ausschliesst, aber dauerhaft Platz im Profile Container belegen. Alle Pfade sind relativ zur Profilwurzel (%USERPROFILE% bzw. \\Profile im gemounteten Container). Nur aktiv mit -IncludeDefaultRules.",
+  "Rules": [
+    {
+      "Path": "AppData\\Local\\Temp",
+      "Category": "Temp",
+      "Action": "Remove",
+      "ContentOnly": true,
+      "MinimumAgeDays": 1,
+      "Description": "Benutzer-Temp. Ordner selbst bleibt bestehen, Anwendungen setzen ihn voraus."
+    },
+    {
+      "Path": "AppData\\Local\\Microsoft\\Windows\\INetCache",
+      "Category": "Browser",
+      "Action": "Remove",
+      "ContentOnly": true,
+      "Description": "Internet Explorer / WinINet Cache"
+    },
+    {
+      "Path": "AppData\\Local\\Microsoft\\Windows\\WebCache",
+      "Category": "Browser",
+      "Action": "Remove",
+      "ContentOnly": true,
+      "Description": "WinINet WebCache-Datenbank"
+    },
+    {
+      "Path": "AppData\\Local\\Microsoft\\Edge\\User Data\\*\\Cache",
+      "Category": "Browser",
+      "Action": "Remove",
+      "ContentOnly": true,
+      "Description": "Microsoft Edge Cache je Profil"
+    },
+    {
+      "Path": "AppData\\Local\\Microsoft\\Edge\\User Data\\*\\Code Cache",
+      "Category": "Browser",
+      "Action": "Remove",
+      "ContentOnly": true,
+      "Description": "Microsoft Edge Code Cache je Profil"
+    },
+    {
+      "Path": "AppData\\Local\\Microsoft\\Edge\\User Data\\*\\Service Worker\\CacheStorage",
+      "Category": "Browser",
+      "Action": "Remove",
+      "ContentOnly": true,
+      "Description": "Microsoft Edge Service-Worker-Cache"
+    },
+    {
+      "Path": "AppData\\Local\\Google\\Chrome\\User Data\\*\\Cache",
+      "Category": "Browser",
+      "Action": "Remove",
+      "ContentOnly": true,
+      "Description": "Google Chrome Cache je Profil"
+    },
+    {
+      "Path": "AppData\\Local\\Google\\Chrome\\User Data\\*\\Code Cache",
+      "Category": "Browser",
+      "Action": "Remove",
+      "ContentOnly": true,
+      "Description": "Google Chrome Code Cache je Profil"
+    },
+    {
+      "Path": "AppData\\Local\\Google\\Chrome\\User Data\\*\\Service Worker\\CacheStorage",
+      "Category": "Browser",
+      "Action": "Remove",
+      "ContentOnly": true,
+      "Description": "Google Chrome Service-Worker-Cache"
+    },
+    {
+      "Path": "AppData\\Roaming\\Mozilla\\Firefox\\Profiles\\*\\cache2",
+      "Category": "Browser",
+      "Action": "Remove",
+      "ContentOnly": true,
+      "Description": "Firefox Cache"
+    },
+    {
+      "Path": "AppData\\Local\\Mozilla\\Firefox\\Profiles\\*\\cache2",
+      "Category": "Browser",
+      "Action": "Remove",
+      "ContentOnly": true,
+      "Description": "Firefox Cache (lokaler Pfad)"
+    },
+    {
+      "Path": "AppData\\Roaming\\Microsoft\\Teams\\Cache",
+      "Category": "Teams",
+      "Action": "Remove",
+      "ContentOnly": true,
+      "Description": "Microsoft Teams (klassisch) Cache"
+    },
+    {
+      "Path": "AppData\\Roaming\\Microsoft\\Teams\\Code Cache",
+      "Category": "Teams",
+      "Action": "Remove",
+      "ContentOnly": true,
+      "Description": "Microsoft Teams (klassisch) Code Cache"
+    },
+    {
+      "Path": "AppData\\Roaming\\Microsoft\\Teams\\GPUCache",
+      "Category": "Teams",
+      "Action": "Remove",
+      "ContentOnly": true,
+      "Description": "Microsoft Teams (klassisch) GPU Cache"
+    },
+    {
+      "Path": "AppData\\Roaming\\Microsoft\\Teams\\Service Worker\\CacheStorage",
+      "Category": "Teams",
+      "Action": "Remove",
+      "ContentOnly": true,
+      "Description": "Microsoft Teams (klassisch) Service-Worker-Cache"
+    },
+    {
+      "Path": "AppData\\Local\\Packages\\MSTeams_8wekyb3d8bbwe\\LocalCache\\Microsoft\\MSTeams\\PerfLogs",
+      "Category": "Teams",
+      "Action": "Remove",
+      "ContentOnly": true,
+      "Description": "Neues Teams: Performance-Logs"
+    },
+    {
+      "Path": "AppData\\Local\\Packages\\MSTeams_8wekyb3d8bbwe\\LocalCache\\Microsoft\\MSTeams\\Logs",
+      "Category": "Teams",
+      "Action": "Remove",
+      "ContentOnly": true,
+      "MinimumAgeDays": 7,
+      "Description": "Neues Teams: Anwendungslogs aelter als 7 Tage"
+    },
+    {
+      "Path": "AppData\\Local\\Microsoft\\Windows\\Explorer\\thumbcache_*.db",
+      "Category": "Windows",
+      "Action": "Remove",
+      "Description": "Miniaturansichten-Cache"
+    },
+    {
+      "Path": "AppData\\Local\\Microsoft\\Windows\\WER",
+      "Category": "Windows",
+      "Action": "Remove",
+      "ContentOnly": true,
+      "Description": "Windows Error Reporting"
+    },
+    {
+      "Path": "AppData\\Local\\CrashDumps",
+      "Category": "Windows",
+      "Action": "Remove",
+      "ContentOnly": true,
+      "Description": "Absturzabbilder"
+    },
+    {
+      "Path": "AppData\\Local\\D3DSCache",
+      "Category": "Windows",
+      "Action": "Remove",
+      "ContentOnly": true,
+      "Description": "DirectX-Shader-Cache"
+    },
+    {
+      "Path": "AppData\\Local\\Microsoft\\Windows\\Caches",
+      "Category": "Windows",
+      "Action": "Remove",
+      "ContentOnly": true,
+      "Description": "Explorer-Caches"
+    },
+    {
+      "Path": "AppData\\Local\\Microsoft\\Terminal Server Client\\Cache",
+      "Category": "Windows",
+      "Action": "Remove",
+      "ContentOnly": true,
+      "Description": "RDP-Bitmap-Cache"
+    },
+    {
+      "Path": "AppData\\Local\\Microsoft\\Office\\16.0\\OfficeFileCache",
+      "Category": "Office",
+      "Action": "Remove",
+      "ContentOnly": true,
+      "MinimumAgeDays": 14,
+      "Description": "Office Upload Center Cache. Vorsicht: enthaelt ggf. noch nicht hochgeladene Aenderungen, daher Altersfilter."
+    },
+    {
+      "Path": "AppData\\Local\\Microsoft\\Outlook\\*.ost",
+      "Category": "Office",
+      "Action": "Report",
+      "Description": "Offline-Postfach. Wird nur berichtet - loeschen erzwingt einen vollstaendigen Neuaufbau. Gehoert per Redirections.xml ausgeschlossen."
+    },
+    {
+      "Path": "AppData\\Local\\Microsoft\\OneDrive\\logs",
+      "Category": "Office",
+      "Action": "Remove",
+      "ContentOnly": true,
+      "MinimumAgeDays": 7,
+      "Description": "OneDrive-Logs"
+    },
+    {
+      "Path": "AppData\\Local\\Microsoft\\OneDrive\\setup\\logs",
+      "Category": "Office",
+      "Action": "Remove",
+      "ContentOnly": true,
+      "Description": "OneDrive-Setup-Logs"
+    },
+    {
+      "Path": "AppData\\Local\\Downloaded Installations",
+      "Category": "Installer",
+      "Action": "Remove",
+      "ContentOnly": true,
+      "Description": "Zwischengespeicherte MSI-Installationsquellen"
+    },
+    {
+      "Path": "AppData\\Local\\Package Cache",
+      "Category": "Installer",
+      "Action": "Remove",
+      "ContentOnly": true,
+      "Description": "Zwischengespeicherte Setup-Pakete"
+    },
+    {
+      "Path": "AppData\\Local\\Adobe\\Acrobat\\*\\Cache",
+      "Category": "Misc",
+      "Action": "Remove",
+      "ContentOnly": true,
+      "Description": "Adobe Acrobat Cache"
+    },
+    {
+      "Path": "AppData\\Local\\Citrix\\*\\Cache",
+      "Category": "Misc",
+      "Action": "Remove",
+      "ContentOnly": true,
+      "Description": "Citrix-Client-Caches"
+    }
+  ]
+}
